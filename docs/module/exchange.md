@@ -262,6 +262,7 @@ RDP-Anmeldung stehen als Ereignis 4625.
 | Dienst SMTP | Das Zertifikat wird Standardzertifikat für SMTP (STARTTLS). |
 | Dienst IMAP / POP | Nur wenn genutzt. CertPilot setzt den Zertifikatsnamen und startet die IMAP- bzw. POP3-Dienste neu. |
 | Exchange Back End (Port 444) | HTTPS-Bindung der IIS-Site „Exchange Back End“ umstellen. Standard aus. Siehe [Exchange Back End](#exchange-back-end-port-444). |
+| IIS danach neu starten (iisreset) | Optional, Standard aus. Siehe [iisreset](#iisreset). |
 | IMAP/POP: Zertifikatsname | Name, unter dem IMAP/POP erreichbar sind und den das Zertifikat abdeckt, z. B. `mail.example.org`. Leer: der erste Name ohne Platzhalter. |
 | Alte CertPilot-Zertifikate löschen | Entfernt ältere, von CertPilot importierte Zertifikate, die weder an IIS oder Exchange Back End hängen noch SMTP-Standard sind. Das direkt vorherige Zertifikat bleibt für den Rücksprung. Fremde Zertifikate rührt CertPilot nie an. |
 | Per TLS prüfen | Nach dem Verteilen HTTPS des Exchange-Servers abfragen. Adresse, Port (443) und Servername (SNI) einstellbar. |
@@ -295,6 +296,27 @@ auch wenn der Schalter aus ist.
 
 Welches Zertifikat gerade gebunden ist, zeigt **Verbindung testen** oder im
 IIS-Manager: Sites → Exchange Back End → Bindungen → https (Port 444).
+
+## iisreset
+
+Ein `iisreset` ist nach dem Tausch normalerweise nicht nötig. Die
+Zertifikate von IIS (443) und Exchange Back End (444) liegen in http.sys und
+gelten sofort für jede neue Verbindung. SMTP übernimmt Exchange selbst,
+IMAP/POP startet CertPilot ohnehin neu. Ob das neue Zertifikat ankommt,
+zeigt die Prüfung per TLS nach dem Verteilen.
+
+Wer trotzdem neu starten will, schaltet in der Zuweisung **IIS danach neu
+starten (iisreset)** ein. CertPilot führt dann ganz am Ende des Verteilens
+`iisreset /noforce` aus und wartet bis zu 90 Sekunden, bis IIS wieder
+antwortet. Währenddessen sind Outlook, ActiveSync und Outlook im Web für
+etwa 10 bis 30 Sekunden getrennt. Eine automatische Verteilung nach einer
+Erneuerung läuft sofort, auch tagsüber. Wer das nicht will, schaltet bei der
+Zuweisung „Automatisch verteilen“ aus und verteilt zu einer ruhigen Zeit von
+Hand. Im Trockenlauf passiert kein Neustart.
+
+Schlägt der `iisreset` fehl, bleibt das neue Zertifikat eingestellt. Im
+Ergebnis steht dann „Achtung: iisreset fehlgeschlagen …“, und IIS sollte
+auf dem Server geprüft werden (`iisreset /status`).
 
 ## Reverse-Proxy davor
 
@@ -346,7 +368,8 @@ einschalten.
 5. Auf Wunsch: Bindung von „Exchange Back End“ (Port 444) umstellen.
 6. Kontrolle: Bindungen und SMTP-Standard zeigen auf das neue Zertifikat.
 7. Ältere CertPilot-Zertifikate löschen.
-8. Prüfung per TLS, auf Wunsch per STARTTLS und am Reverse-Proxy.
+8. Auf Wunsch: `iisreset /noforce`, warten bis IIS wieder antwortet.
+9. Prüfung per TLS, auf Wunsch per STARTTLS und am Reverse-Proxy.
 
 Geht etwas schief, schaltet der **Rücksprung** die vorherigen Zertifikate
 wieder für IIS und SMTP ein, setzt die IMAP/POP-Namen zurück und löscht das

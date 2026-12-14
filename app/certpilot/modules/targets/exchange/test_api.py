@@ -295,6 +295,14 @@ def test_back_end_skript():
     assert "'Exchange Back End'" in script and "Remove-Item $path" in script
 
 
+def test_iisreset_skript():
+    win = FakeWin()
+    win.run = lambda script: (win.scripts.append(script), '{"up":true,"seconds":6}')[1]
+    assert ExchangeApi(win, FakeEx()).restart_iis() is True
+    script = win.scripts[-1]
+    assert "iisreset.exe\" /noforce" in script and "$LASTEXITCODE" in script and "localhost/PowerShell" in script
+
+
 def test_exchange_endpunkt_konfiguration(tmp_path):
     from certpilot.modules.base import ModuleContext
     from certpilot.modules.targets.exchange.module import Module

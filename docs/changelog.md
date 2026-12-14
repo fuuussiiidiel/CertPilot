@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.25.0] – 2026-12-14
+
+### Neu
+- **Exchange: Schalter „IIS danach neu starten (iisreset)“** in der Zuweisung, Standard aus. Führt ganz am Ende des Verteilens `iisreset /noforce` aus und wartet, bis IIS wieder antwortet. Ein Fehler dabei wird gemeldet, macht die Verteilung aber nicht rückgängig.
+
 ## [0.24.0] – 2026-12-14
 
 ### Neu

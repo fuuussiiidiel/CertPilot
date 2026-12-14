@@ -55,6 +55,24 @@ SERVICE_NAMES = {"iis": "IIS", "smtp": "SMTP", "imap": "IMAP", "pop": "POP"}
 ALLOWED_SERVICES = {1: "IMAP", 2: "POP", 4: "UM", 8: "IIS", 16: "SMTP", 32: "Federation", 64: "UMCallRouter"}
 BACKEND_SITE = "Exchange Back End"
 
+# iisreset, danach warten, bis IIS wieder antwortet (401 von /PowerShell heißt: IIS läuft).
+IISRESET_SCRIPT = r"""
+  $out = & "$env:windir\System32\iisreset.exe" /noforce 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "iisreset meldet Fehler $LASTEXITCODE`: $($out.Trim())" }
+  $up = $false
+  for ($i = 0; $i -lt 30 -and -not $up; $i++) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/PowerShell/' -TimeoutSec 10 | Out-Null
+      $up = $true
+    }
+    catch {
+      $r = $_.Exception.Response
+      if ($r -and [int]$r.StatusCode -in 401, 403, 405) { $up = $true } else { Start-Sleep -Seconds 3 }
+    }
+  }
+  Out-CP @{ up = $up; seconds = $i * 3 }
+"""
+
 BACKEND_SCRIPT = r"""
   Import-Module WebAdministration
   $b = Get-WebBinding -Name 'Exchange Back End' -Protocol https |
@@ -322,6 +340,14 @@ class ExchangeApi:
         """HTTPS-Bindung der Site „Exchange Back End“ (Port 444) umstellen (über WinRM, http.sys)."""
         data = self._script(f"  $tp = {ps_quote(thumbprint.upper())}\n" + BACKEND_SCRIPT)
         return _text(data.get("backend")).upper()
+
+    def restart_iis(self) -> bool:
+        """iisreset /noforce über WinRM. True, wenn IIS danach wieder antwortet.
+
+        Danach ist die Sitzung am Exchange-Endpunkt (/PowerShell läuft im IIS)
+        nicht mehr nutzbar: nur ganz am Ende aufrufen.
+        """
+        return bool(self._script(IISRESET_SCRIPT).get("up"))
 
     def remove(self, thumbprint: str) -> None:
         self.ex.call("Remove-ExchangeCertificate", Server=self.server, Thumbprint=thumbprint, Confirm=False)

@@ -36,6 +36,7 @@ class FakeExchange:
         self.backend = OLD
         self.log: list[str] = []
         self.fail_enable = False
+        self.fail_reset = False
         self.imported: list[tuple[bytes, str, str]] = []
 
     def state(self) -> ExState:
@@ -83,6 +84,12 @@ class FakeExchange:
         self.log.append(f"backend {tp[:4]}")
         self.backend = tp
         return tp
+
+    def restart_iis(self) -> bool:
+        self.log.append("iisreset")
+        if self.fail_reset:
+            raise WinRmError("iisreset meldet Fehler 1")
+        return True
 
     def remove(self, tp: str) -> None:
         self.log.append(f"remove {tp[:4]}")
@@ -312,3 +319,21 @@ def test_nur_back_end(module, fake, bundle):
     fake.backend = OLD
     check = module.verify(bundle, assignment(service_iis=False, service_smtp=False, service_backend=True))
     assert not check.ok and "Back End" in check.message
+
+
+def test_iisreset_nur_auf_wunsch_und_ganz_am_ende(module, fake, bundle):
+    assert module.deploy(bundle, assignment()).ok
+    assert "iisreset" not in fake.log
+    fake.log.clear()
+    dry = module.deploy(bundle, assignment(restart_iis=True), dry_run=True)
+    assert "iisreset" not in fake.log and any("iisreset" in s for s in dry.details)
+    result = module.deploy(make_test_bundle(("*.example.org",)), assignment(restart_iis=True))
+    assert result.ok, result.message
+    assert fake.log[-1] == "iisreset" and any("IIS neu gestartet" in s for s in result.details)
+
+
+def test_iisreset_fehler_macht_nichts_rueckgaengig(module, fake, bundle):
+    fake.fail_reset = True
+    result = module.deploy(bundle, assignment(restart_iis=True))
+    assert result.ok and fake.iis == thumbprint(bundle)
+    assert any("iisreset fehlgeschlagen" in s for s in result.details)

@@ -81,6 +81,10 @@ class Assignment(ModuleConfig):
         "Exchange-Frontend intern weiterleitet. Exchange stellt sie nie selbst um. Standard dort ist das "
         "selbstsignierte Zertifikat „Microsoft Exchange“. Nur einschalten, wenn dort ein eigenes Zertifikat "
         "gebunden ist, das ersetzt werden soll.", default=False)
+    restart_iis: bool = field(
+        "IIS danach neu starten (iisreset)", "Optional. Am Ende des Verteilens „iisreset /noforce“. Trennt alle "
+        "Clients (Outlook, ActiveSync) für etwa 10 bis 30 Sekunden. Normalerweise nicht nötig: Das neue "
+        "Zertifikat gilt sofort für neue Verbindungen. Nicht im Trockenlauf.", default=False)
     mail_name: str = field(
         "IMAP/POP: Zertifikatsname", "Name, den das Zertifikat abdeckt und unter dem IMAP/POP erreichbar sind "
         "(X509CertificateName). Leer: der erste Name des Zertifikats ohne Platzhalter.", default="",
@@ -246,6 +250,8 @@ class Module(TargetModule):
                     steps.append(f"Zertifikat ist schon vorhanden: {existing.label}" if existing else
                                  f"würde Zertifikat als „{name}“ importieren (Thumbprint {tp})")
                     steps.append(f"würde es für {labels} einschalten")
+                    if assignment.restart_iis:
+                        steps.append("würde danach IIS neu starten (iisreset /noforce)")
                     if assignment.service_backend and not state.backend:
                         steps.append("Achtung: Die Site „Exchange Back End“ hat keine HTTPS-Bindung auf Port 444.")
                     if mail_name:
@@ -295,6 +301,16 @@ class Module(TargetModule):
                 if assignment.remove_old:
                     keep = {tp, backup["iis"], backup["smtp"], backup.get("backend", "")}
                     self._remove_unused(api, after, keep, steps)
+                if assignment.restart_iis:
+                    # Ganz am Ende: Der iisreset beendet auch die Sitzung am Exchange-Endpunkt (/PowerShell).
+                    # Ein Fehler hier macht die Verteilung nicht rückgängig, das Zertifikat ist schon umgestellt.
+                    try:
+                        if api.restart_iis():
+                            steps.append("IIS neu gestartet (iisreset /noforce)")
+                        else:
+                            steps.append("Achtung: IIS neu gestartet, antwortet aber noch nicht. Bitte prüfen.")
+                    except WinRmError as exc:
+                        steps.append(f"Achtung: iisreset fehlgeschlagen: {exc}. Bitte IIS auf dem Server prüfen.")
         except WinRmError as exc:
             return DeployResult(False, str(exc), steps, backup)
         return DeployResult(True, f"Zertifikat auf dem Exchange-Server eingespielt und für {labels} eingeschaltet.",
