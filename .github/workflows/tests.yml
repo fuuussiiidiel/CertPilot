@@ -52,3 +52,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -e SC1111 docker/einrichten.sh
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Container-Image bauen
+        run: docker build -t certpilot:test .
+      - name: Kerberos-Bibliotheken und Programme im Image
+        run: |
+          docker run --rm --entrypoint python certpilot:test -c "import gssapi, krb5, pypsrp.client, spnego; print('Kerberos ok')"
+          docker run --rm --entrypoint lego certpilot:test --version
+          docker run --rm --entrypoint certpilot certpilot:test --help

@@ -13,7 +13,7 @@
 | **Zertifikat** | Ein verwaltetes Zertifikat mit seinen Namen (z. B. `*.example.org` und `example.org`). Jede erneuerte Fassung wird als **Version** archiviert. |
 | **Quelle** | Woher ein Zertifikat kommt: *ACME* (Let's Encrypt über DNS-01, mit einem DNS-Modul) oder *Import* (gekauft, interne CA). Quellen sind Module. |
 | **DNS-Modul** | Spricht mit der API eines DNS-Anbieters, um die ACME-Prüfung (DNS-01) zu bestehen. Technisch übergibt es Zugangsdaten an lego. |
-| **Zielmodul** | Weiß, wie ein Zertifikat auf eine Art von System kommt (Apache, nginx, Securepoint UTM, Synology DSM, Datei per SSH …). |
+| **Zielmodul** | Weiß, wie ein Zertifikat auf eine Art von System kommt (Apache, nginx, Securepoint UTM, Synology DSM, Exchange, Datei per SSH …). |
 | **Ziel-Instanz** | Ein konkretes System, z. B. „Apache Reverse Proxy“ = Zielmodul *Apache* + Verbindungsdaten. Ein Modul kann beliebig viele Instanzen haben. |
 | **Zuweisung** | Verbindet ein Zertifikat mit einer Ziel-Instanz und legt fest, *wie* verteilt wird (Format, Pfade, Dienste auf dem Zielsystem wie „Mail-Relay“). Eine Ziel-Instanz kann mehrere Zuweisungen haben. |
 | **Format** | Darstellung für das Ziel: PEM einzeln, Fullchain, Schlüssel+Zertifikat kombiniert, PKCS#12/PFX, DER … Die Umwandlung übernimmt der Kern. |
@@ -108,6 +108,8 @@ das Formular daraus.
 | SSH-Ziele | `modules/common/ssh_target.py` | Gemeinsame Basis für Linux-Server, Apache, nginx: Sicherung, Schreiben, Befehle, Rückgängig, Prüfung |
 | Securepoint UTM | `modules/targets/securepoint/` | CLI der UTM per SSH (`utm.py`: JSON-Modus für den Import, Textbefehle für Variablen und Neustarts), Zuordnung der Dienste zu UTM-Variablen (`module.py`) |
 | Synology DSM | `modules/targets/synology/` | Web-API von DSM über HTTPS (`dsm.py`: Anmeldung, Fingerprint-Prüfung des NAS-Zertifikats, Multipart-Import, TOTP), Plan aus Quellen und umzuhängenden Diensten (`module.py`) |
+| Microsoft Exchange | `modules/targets/exchange/` | PowerShell-Skripte mit dem Exchange-Snap-in (`api.py`: Stand lesen, PFX importieren, Dienste einschalten, JSON-Antworten), Ablauf, Prüfung und Proxy-Vergleich (`module.py`) |
+| WinRM | `modules/common/winrm.py` | PowerShell-Remoting über pypsrp, nur Kerberos (eigene `krb5.conf` je Verbindung, Ticket nur im Speicher), Nachrichten immer verschlüsselt, verständliche Fehlermeldungen |
 | Regelmäßige Prüfung | `core/checks.py` | Fällige Zuweisungen finden (Abstand aus den Einstellungen), `Modul.verify()` mit der verteilten Version aufrufen, Ergebnis in `assignments.check_*` speichern, Mail und Entwarnung (`notify.check_finished`) |
 | TLS-Prüfung | `modules/common/tls.py` | Ausgeliefertes Zertifikat abrufen (TLS direkt oder per STARTTLS für SMTP, IMAP, POP3, FTP; „auto“ nach Port) und Fingerprint vergleichen |
 | SSH-Schlüssel | `core/ssh_keys.py` | Ed25519-Schlüssel der Installation erzeugen und verschlüsselt in `app_settings` ablegen |

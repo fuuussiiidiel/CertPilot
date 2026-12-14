@@ -10,7 +10,7 @@ CertPilot ist die zentrale Anlaufstelle für TLS-Zertifikate im eigenen Netz. Es
 - **prüft** nach jeder Verteilung per TLS-Abfrage, ob das Ziel wirklich das neue Zertifikat ausliefert,
 - **protokolliert** jede Erneuerung und Verteilung und benachrichtigt per E-Mail bei Fehlern und kurz vor Ablauf.
 
-Ziele (z. B. Apache, nginx, Securepoint UTM, Synology DSM) und DNS-Anbieter (z. B. IONOS, OVH) sind austauschbare **Module**. Ein neues Modul ist ein neuer Ordner nach Vorlage, der Kern bleibt unverändert.
+Ziele (z. B. Apache, nginx, Securepoint UTM, Synology DSM, Microsoft Exchange) und DNS-Anbieter (z. B. IONOS, OVH) sind austauschbare **Module**. Ein neues Modul ist ein neuer Ordner nach Vorlage, der Kern bleibt unverändert.
 
 Domains, DNS-Anbieter, Ziele und Zugangsdaten stehen ausschließlich in der Konfiguration bzw. der Datenbank, nie im Code.
 
@@ -67,6 +67,11 @@ Die Dokumentation liegt im Ordner [docs/](docs/README.md).
 | [bcrypt](https://github.com/pyca/bcrypt) / [PyNaCl](https://github.com/pyca/pynacl) / [Invoke](https://www.pyinvoke.org/) | Abhängigkeiten von Paramiko (werden mitinstalliert) | 5.1.0 / 1.6.2 / 3.0.3 | Apache-2.0 / Apache-2.0 / BSD-2-Clause |
 | [python-multipart](https://github.com/Kludex/python-multipart) | Auswertung von Datei-Uploads (Zertifikatsimport) | 0.0.34 | Apache-2.0 |
 | [segno](https://github.com/heuer/segno) | QR-Code für die Einrichtung der Zwei-Faktor-Anmeldung (lokal erzeugt) | 1.6.6 | BSD-3-Clause |
+| [pypsrp](https://github.com/jborean93/pypsrp) | PowerShell-Remoting (WinRM) für das Exchange-Modul | 0.9.1 | MIT |
+| [pyspnego](https://github.com/jborean93/pyspnego) | Kerberos-Anmeldung und Nachrichtenverschlüsselung für WinRM | 0.13.0 | MIT |
+| [python-gssapi](https://github.com/pythongssapi/python-gssapi) / [pykrb5](https://github.com/jborean93/pykrb5) | Anbindung an die Kerberos-Bibliothek (MIT Kerberos, `libkrb5`) | 1.12.0 / 0.10.0 | ISC / MIT |
+| [Requests](https://requests.readthedocs.io/) / urllib3 / idna / charset-normalizer / certifi | HTTP für WinRM (Abhängigkeiten von pypsrp, werden mitinstalliert) | 2.34.2 / 2.8.0 / 3.22 / 3.5.3 / 2026.11.20 | Apache-2.0 / MIT / BSD-3-Clause / MIT / MPL-2.0 |
+| [MIT Kerberos](https://web.mit.edu/kerberos/) (Debian-Pakete `libkrb5-3`, `libgssapi-krb5-2`) | Kerberos-Bibliothek im Image | 1.21 | MIT |
 | [markdown-it-py](https://github.com/executablebooks/markdown-it-py) / [mdurl](https://github.com/executablebooks/mdurl) | Anzeige der Dokumentation unter „Hilfe“ | 4.3.0 / 0.1.2 | MIT |
 | [Node.js](https://nodejs.org/) (Docker-Image `node:22-slim`) | Baut die Oberfläche beim Image-Bau, nicht im fertigen Image | 22 | MIT |
 | [React](https://react.dev/) / react-dom | Weboberfläche | 19.3.1 | MIT |

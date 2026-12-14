@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certpilot"
-version = "0.20.2"
+version = "0.21.0"
 description = "Zentrale Verwaltung und Verteilung von TLS-Zertifikaten"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
@@ -26,6 +26,12 @@ dependencies = [
     "markdown-it-py==4.3.0",
     "paramiko==5.1.0",
     "segno==1.6.6",
+    # Exchange-Modul: PowerShell-Remoting (WinRM) mit Kerberos.
+    # gssapi und krb5 werden im Image gegen libkrb5 gebaut (siehe Dockerfile).
+    "pypsrp==0.9.1",
+    "pyspnego[kerberos]==0.13.0",
+    "gssapi==1.12.0",
+    "krb5==0.10.0",
 ]
 
 [project.urls]

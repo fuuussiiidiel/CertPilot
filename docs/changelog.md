@@ -3,6 +3,20 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.21.0] – 2026-12-14
+
+### Neu
+- **Zielmodul Microsoft Exchange:** spielt das Zertifikat per PowerShell-Remoting auf einen Exchange-Server ein (getestet mit Exchange Server SE auf Windows Server 2019). Es wird kein zusätzlicher Dienst gebraucht: CertPilot nutzt den vorhandenen WinRM-Dienst (Port 5985), meldet sich **nur per Kerberos** an (kein NTLM, auch nicht als Rückfall) und verschlüsselt jede Nachricht.
+  - Import in den Computerspeicher mit Anzeigename „CertPilot <Name> bis <Datum>“, Zwischenzertifikate in „Zwischenzertifizierungsstellen“.
+  - Dienste wählbar: IIS (Outlook im Web, ActiveSync, EWS …), SMTP (Standardzertifikat), IMAP und POP (Zertifikatsname, Neustart der Dienste).
+  - Schalter **Reverse-Proxy vergleichen**: prüft, ob der Proxy vor Exchange dasselbe Zertifikat ausliefert wie der Exchange-Server.
+  - Trockenlauf, Prüfung (Bindung, SMTP-Standard, TLS, optional SMTP per STARTTLS), Rücksprung auf die vorherigen Zertifikate, Aufräumen alter CertPilot-Zertifikate.
+- Doku-Seite [Microsoft Exchange](module/exchange.md): Dienstkonto, Kerberos-Voraussetzungen, Firewall, Reverse-Proxy, Fehlerbehebung.
+
+### Geändert
+- Dockerfile: Die Python-Pakete werden in einer eigenen Stufe gebaut (gssapi und krb5 brauchen einen Compiler und `libkrb5-dev`); das fertige Image enthält nur die Laufzeitbibliotheken von MIT Kerberos.
+- Automatische Tests auf GitHub bauen jetzt auch das Container-Image und prüfen, ob Kerberos, lego und CertPilot darin starten.
+
 ## [0.20.2] – 2026-12-14
 
 ### Neu

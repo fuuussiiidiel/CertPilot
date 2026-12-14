@@ -13,8 +13,28 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# ---- Stufe 2: Anwendung ---------------------------------------------------
+# ---- Stufe 2: Python-Pakete bauen (Compiler wird nur hier gebraucht) -------
+# gssapi und krb5 (Kerberos für das Exchange-Modul) gibt es für Linux nur als
+# Quelltext; sie werden hier gegen libkrb5 gebaut. Die fertige Umgebung
+# (/opt/venv) übernimmt Stufe 3, der Compiler bleibt hier zurück.
+FROM python:3.13-slim AS python
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libkrb5-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY pyproject.toml LICENSE README.md ./
+COPY app ./app
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir .
+
+# ---- Stufe 3: Anwendung ---------------------------------------------------
 FROM python:3.13-slim
+
+# Laufzeitbibliotheken für Kerberos (Exchange-Modul). Die Konfiguration
+# (krb5.conf) erzeugt CertPilot je Verbindung selbst.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgssapi-krb5-2 libkrb5-3 \
+    && rm -rf /var/lib/apt/lists/*
 
 # --- lego (ACME-Client) --------------------------------------------------
 # Version und Prüfsummen stammen aus der offiziellen Release-Seite:
@@ -43,12 +63,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     # Der Container läuft mit der Benutzer-ID von "certpilot" (PUID), für die
     # im Image kein Heimatverzeichnis existiert.
-    HOME=/tmp
+    HOME=/tmp \
+    PATH=/opt/venv/bin:$PATH
 
 WORKDIR /opt/certpilot
-COPY pyproject.toml LICENSE README.md ./
-COPY app ./app
-RUN pip install --no-cache-dir .
+# Python-Umgebung mit CertPilot und allen Abhängigkeiten aus Stufe 2.
+COPY --from=python /opt/venv /opt/venv
 # Dokumentation, wird in der Oberfläche unter „Hilfe“ angezeigt.
 COPY docs ./docs
 # Gebaute Weboberfläche (statische Dateien, ausgeliefert von FastAPI).

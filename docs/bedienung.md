@@ -212,6 +212,13 @@ Zertifikat bekommen (Weboberfläche, Mailrelay, Reverse-Proxy …). Details:
 die Dienste des bisherigen Zertifikats um (alle oder nur die gewählten).
 Details: [Synology DSM](module/synology.md).
 
+**Microsoft Exchange:** CertPilot spricht PowerShell-Remoting über den
+vorhandenen WinRM-Dienst des Exchange-Servers (Port 5985), meldet sich nur
+per Kerberos an und verschlüsselt jede Nachricht. Bei der Zuweisung wird
+angehakt, welche Dienste das Zertifikat bekommen (IIS, SMTP, IMAP, POP), und
+ob der Reverse-Proxy davor dasselbe Zertifikat ausliefern muss. Details:
+[Microsoft Exchange](module/exchange.md).
+
 ## Einstellungen
 
 | Einstellung | Bedeutung |

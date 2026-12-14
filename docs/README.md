@@ -29,6 +29,7 @@
 | [nginx (SSH)](module/nginx.md) | nginx-Server mit Konfigurationstest und Neuladen |
 | [Securepoint UTM](module/securepoint.md) | Import per SSH, Zuweisung an Weboberfläche, Mailrelay, Reverse-Proxy …; Einrichtung des Admin-Benutzers |
 | [Synology DSM](module/synology.md) | Import über die DSM-API, Dienste umhängen (DSM-Oberfläche, FTPS …), Standardzertifikat; Einrichtung des Benutzers |
+| [Microsoft Exchange](module/exchange.md) | Import per PowerShell-Remoting (WinRM, nur Kerberos), IIS/SMTP/IMAP/POP, Vergleich mit dem Reverse-Proxy; Einrichtung des Dienstkontos |
 
 ## Funktionsweise im Überblick
 
