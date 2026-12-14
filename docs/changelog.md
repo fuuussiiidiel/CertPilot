@@ -3,6 +3,12 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.26.2] – 2026-12-14
+
+### Verbessert
+- **Schnellerer Image-Bau bei Updates.** Die Python-Abhängigkeiten (darunter gssapi und krb5, die aus dem Quelltext kompiliert werden) werden in einer eigenen Schicht installiert, die Docker wiederverwendet, solange sich `pyproject.toml` nicht ändert. Zusätzlich hält ein pip-Zwischenspeicher die gebauten Pakete. Das erste Update auf 0.26.2 baut noch einmal alles, danach dauert ein Update ohne neue Abhängigkeiten nur noch Sekunden statt Minuten.
+- Die Version steht nur noch in `app/certpilot/__init__.py` (`pyproject.toml` liest sie von dort).
+
 ## [0.26.1] – 2026-12-14
 
 ### Behoben

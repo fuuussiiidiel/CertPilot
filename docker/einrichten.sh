@@ -211,7 +211,7 @@ fi
 
 APP_OK=0
 if [ -f "$APP_DIR/docker-compose.yml" ] && [ -f "$APP_DIR/.env.example" ]; then
-  ok "Programmcode in $APP_DIR (Version $(sed -n 's/^version = "\(.*\)"/\1/p' "$APP_DIR/pyproject.toml" 2>/dev/null))"
+  ok "Programmcode in $APP_DIR (Version $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$APP_DIR/app/certpilot/__init__.py" 2>/dev/null))"
   APP_OK=1
 else
   fail "Kein Programmcode in $APP_DIR." "git clone https://github.com/fuuussiiidiel/CertPilot.git $APP_DIR"

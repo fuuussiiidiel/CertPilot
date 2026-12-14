@@ -22,10 +22,20 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libkrb5-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-COPY pyproject.toml LICENSE README.md ./
+# Erst nur die Abhängigkeiten installieren: Diese Schicht ändert sich nur, wenn
+# pyproject.toml sich ändert, und Docker verwendet sie bei Updates des
+# Programmcodes wieder. Der pip-Zwischenspeicher (BuildKit-Cache) hält zusätzlich
+# die gebauten gssapi/krb5-Pakete, falls doch neu installiert werden muss.
+COPY pyproject.toml ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/venv \
+    && python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" \
+       > /tmp/requirements.txt \
+    && /opt/venv/bin/pip install -r /tmp/requirements.txt
+# Dann CertPilot selbst, ohne Abhängigkeiten (schnell).
+COPY LICENSE README.md ./
 COPY app ./app
-RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir .
+RUN /opt/venv/bin/pip install --no-cache-dir --no-deps .
 
 # ---- Stufe 3: Anwendung ---------------------------------------------------
 FROM python:3.13-slim

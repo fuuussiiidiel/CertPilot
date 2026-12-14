@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certpilot"
-version = "0.26.1"
+dynamic = ["version"]
 description = "Zentrale Verwaltung und Verteilung von TLS-Zertifikaten"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
@@ -49,6 +49,12 @@ dev = [
     "pytest==9.2.0",
     "httpx2==2.18.1",
 ]
+
+# Die Version steht nur in app/certpilot/__init__.py. So ändert sich pyproject.toml
+# nur, wenn sich Abhängigkeiten ändern, und Docker kann deren Installation
+# zwischenspeichern (siehe Dockerfile).
+[tool.setuptools.dynamic]
+version = { attr = "certpilot.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["app"]
