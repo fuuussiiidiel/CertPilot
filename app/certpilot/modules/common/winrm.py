@@ -26,8 +26,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-# KRB5_CONFIG gilt für den ganzen Prozess: immer nur eine Kerberos-Verbindung gleichzeitig.
-_KRB5_LOCK = threading.Lock()
+# KRB5_CONFIG gilt für den ganzen Prozess: immer nur ein Ziel gleichzeitig. RLock, weil ein Modul
+# zwei Sitzungen zum selben Server ineinander öffnen darf (z. B. WinRM und den Exchange-Endpunkt).
+_KRB5_LOCK = threading.RLock()
+
+DEFAULT_CONFIGURATION = "Microsoft.PowerShell"
 
 
 class WinRmError(Exception):
@@ -151,12 +154,53 @@ class WinRmSession:
             raise WinRmError(f"PowerShell meldet: {errors[0]}")
         return text
 
+    def call(self, cmdlet: str, **parameters) -> list:
+        """Ein einzelnes Cmdlet mit Parametern (für Endpunkte ohne Skriptsprache, z. B. Exchange).
+
+        Ein Parameter mit dem Wert SWITCH ist ein Schalter ohne Wert (-Force).
+        Fehler des Cmdlets werden zu WinRmError.
+        """
+        from pypsrp.powershell import PowerShell
+
+        ps = PowerShell(self._pool)
+        ps.add_cmdlet(cmdlet)
+        for name, value in parameters.items():
+            if value is SWITCH:
+                ps.add_parameter(name)
+            else:
+                ps.add_parameter(name, value)
+        output = ps.invoke()
+        if ps.had_errors:
+            errors = [str(e) for e in ps.streams.error] or ["unbekannter Fehler"]
+            raise WinRmError(f"{cmdlet}: {errors[0]}")
+        return [item for item in output if item is not None]
+
+
+SWITCH = object()  # Wert für Schalter-Parameter in WinRmSession.call, z. B. Force=SWITCH
+
+
+def prop(obj, name: str, default=None):
+    """Eigenschaft eines zurückgegebenen PowerShell-Objekts (pypsrp: adapted/extended properties)."""
+    for attr in ("adapted_properties", "extended_properties"):
+        values = getattr(obj, attr, None) or {}
+        if name in values:
+            return values[name]
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
 
 class WinRm:
-    """Verbindungsdaten. session() öffnet eine Sitzung (Kerberos, verschlüsselt)."""
+    """Verbindungsdaten. session() öffnet eine Sitzung (Kerberos, verschlüsselt).
+
+    path/configuration_name: Standard ist WinRM von Windows (/wsman,
+    Microsoft.PowerShell). Exchange hat einen eigenen Endpunkt im IIS
+    (/PowerShell, Microsoft.Exchange), siehe Exchange-Modul.
+    """
 
     def __init__(self, host: str, username: str, password: str, *, port: int = 5985, realm: str = "",
-                 kdc: str = "", address: str = "", timeout: int = 120):
+                 kdc: str = "", address: str = "", timeout: int = 120, path: str = "wsman",
+                 configuration_name: str = DEFAULT_CONFIGURATION):
         self.host = host.strip()
         self.port = port
         self.realm = realm_for(self.host, realm)
@@ -165,6 +209,8 @@ class WinRm:
         self.password = password
         self.address = address.strip()
         self.timeout = timeout
+        self.path = path
+        self.configuration_name = configuration_name
 
     def problems(self) -> list[str]:
         errors = []
@@ -203,14 +249,14 @@ class WinRm:
         except ImportError as exc:  # pragma: no cover - nur ohne die Bibliotheken
             raise WinRmError(f"PowerShell-Remoting ist in diesem Image nicht verfügbar ({exc}).") from exc
         wsman = WSMan(
-            self.address or self.host, port=self.port, ssl=False, path="wsman",
+            self.address or self.host, port=self.port, ssl=False, path=self.path,
             auth="kerberos", encryption="always",
             username=self.username, password=self.password,
             negotiate_hostname_override=self.host, negotiate_service="HTTP",
             connection_timeout=20, read_timeout=self.timeout + 10, operation_timeout=self.timeout,
         )
         try:
-            pool = RunspacePool(wsman)
+            pool = RunspacePool(wsman, configuration_name=self.configuration_name)
             pool.open()
         except WinRmError:
             raise

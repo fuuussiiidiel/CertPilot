@@ -1,8 +1,10 @@
 """Zielmodul „Microsoft Exchange“: Zertifikat per PowerShell-Remoting (WinRM, Kerberos) einspielen.
 
 Kein zusätzlicher Dienst auf dem Exchange-Server: CertPilot nutzt den
-vorhandenen WinRM-Dienst (Port 5985), meldet sich nur per Kerberos an und
-verschlüsselt jede Nachricht (siehe modules/common/winrm.py).
+vorhandenen WinRM-Dienst (Port 5985) und den Remoting-Endpunkt von Exchange
+im IIS (Port 80, /PowerShell, wie die Exchange-Verwaltungsshell). Beide nur
+mit Kerberos, jede Nachricht verschlüsselt (siehe modules/common/winrm.py
+und api.py, dort auch, warum es zwei Sitzungen sind).
 
 Ablauf einer Verteilung (deploy):
   1. Stand lesen: Zertifikate, HTTPS-Bindung von „Default Web Site“ (IIS),
@@ -24,7 +26,7 @@ Getestet mit Exchange Server SE auf Windows Server 2019. Doku: docs/module/excha
 
 import secrets
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -51,6 +53,10 @@ class Config(ModuleConfig):
         "für die Verbindung. Kerberos nutzt trotzdem den Namen oben.", default="", placeholder="192.0.2.25")
     port: int = field("WinRM-Port", "Standard 5985 (HTTP, Nachrichten per Kerberos verschlüsselt).",
                       default=5985, ge=1, le=65535)
+    exchange_port: int = field(
+        "Exchange-PowerShell-Port", "Port des Exchange-Endpunkts /PowerShell im IIS. Standard 80 (HTTP, "
+        "Nachrichten per Kerberos verschlüsselt), wie bei der Exchange-Verwaltungsshell.",
+        default=80, ge=1, le=65535)
     realm: str = field(
         "Kerberos-Realm", "AD-Domäne in Großbuchstaben. Leer: aus dem Servernamen abgeleitet.", default="",
         placeholder="AD.EXAMPLE.ORG")
@@ -145,10 +151,20 @@ class Module(TargetModule):
         c = self.config
         return WinRm(c.host, c.username, c.password, port=c.port, realm=c.realm, kdc=c.kdc, address=c.address)
 
+    def exchange_endpoint(self) -> WinRm:
+        c = self.config
+        return WinRm(c.host, c.username, c.password, port=c.exchange_port, realm=c.realm, kdc=c.kdc,
+                     address=c.address, path="PowerShell", configuration_name="Microsoft.Exchange")
+
     @contextmanager
     def connect(self) -> Iterator[ExchangeApi]:
-        with self.winrm().session() as session:
-            yield ExchangeApi(session)
+        with ExitStack() as stack:
+            win = stack.enter_context(self.winrm().session())
+            try:
+                ex = stack.enter_context(self.exchange_endpoint().session())
+            except WinRmError as exc:
+                raise WinRmError(f"Exchange-Endpunkt /PowerShell (Port {self.config.exchange_port}): {exc}") from exc
+            yield ExchangeApi(win, ex)
 
     def validate_config(self) -> list[str]:
         return self.winrm().problems()
@@ -184,7 +200,9 @@ class Module(TargetModule):
             return Result(False, str(exc))
         state: ExState = info["state"]
         details = [f"Server: {info.get('fqdn') or info.get('computer')} (Exchange {info.get('version', '?')})",
-                   f"angemeldet als: {info.get('user', '?')} – Kerberos, Nachrichten verschlüsselt"]
+                   f"angemeldet als: {info.get('user', '?')} – Kerberos, Nachrichten verschlüsselt",
+                   f"WinRM (Port {self.config.port}) und Exchange-Endpunkt /PowerShell "
+                   f"(Port {self.config.exchange_port}) erreichbar"]
         iis = state.cert(state.iis)
         details.append(f"IIS (Default Web Site, 443): {iis.label if iis else state.iis or 'keine Bindung'}")
         smtp = state.cert(state.smtp)

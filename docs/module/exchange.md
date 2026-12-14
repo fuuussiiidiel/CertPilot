@@ -11,9 +11,25 @@ DAG).
 
 ## Verbindung: WinRM mit Kerberos, ohne zusätzlichen Dienst
 
-Auf dem Exchange-Server wird **nichts installiert und kein Port zusätzlich
-geöffnet**. CertPilot nutzt PowerShell-Remoting über den WinRM-Dienst, der
-auf Windows Server ab 2012 eingeschaltet ist (Port 5985).
+Auf dem Exchange-Server wird **nichts installiert**. CertPilot nutzt zwei
+PowerShell-Endpunkte, die es dort schon gibt:
+
+| Endpunkt | Port | Wofür |
+|---|---|---|
+| WinRM (`/wsman`) | 5985 | Windows-Seite: Zertifikat in den Computerspeicher importieren, IIS-Bindung lesen, IMAP/POP-Dienste neu starten |
+| Exchange-PowerShell (`/PowerShell` im IIS) | 80 | Exchange-Cmdlets: `Get-`, `Enable-`, `Remove-ExchangeCertificate`, `Set-ImapSettings` usw. Derselbe Endpunkt, den die Exchange-Verwaltungsshell nutzt. |
+
+**Warum zwei Endpunkte (Doppel-Hop):** Über WinRM angemeldet hat die Sitzung
+auf dem Exchange-Server ein Kerberos-Ticket nur für diesen Server. Lädt man
+dort das Exchange-Snap-in, muss es selbst das Active Directory fragen, also
+mit den Zugangsdaten einen zweiten Sprung machen. Das erlaubt Windows ohne
+Delegierung nicht, Exchange meldet dann „Active Directory operation failed
+on . The supplied credential … is invalid“. Am Endpunkt `/PowerShell` laufen
+die Cmdlets dagegen im Exchange-Dienst selbst, der das AD mit eigenem Recht
+fragt und nur die Rollen des Benutzers (RBAC) prüft. Delegierung oder CredSSP
+braucht CertPilot deshalb nicht.
+
+Für beide Endpunkte gilt:
 
 - **Nur Kerberos.** CertPilot bietet NTLM nicht an, auch nicht als Rückfall.
   Klappt Kerberos nicht, bricht die Verbindung mit einer Fehlermeldung ab.
@@ -33,6 +49,7 @@ Voraussetzungen im Netz:
 | Was | Warum |
 |---|---|
 | Vom CertPilot-Host zum Exchange-Server: TCP 5985 | WinRM |
+| Vom CertPilot-Host zum Exchange-Server: TCP 80 | Exchange-PowerShell `/PowerShell`. Direkt zum Exchange-Server, nicht über den Reverse-Proxy. |
 | Vom CertPilot-Host zu einem Domänencontroller: TCP 88 | Kerberos-Ticket holen |
 | Servername (FQDN) vom CertPilot-Host aus auflösbar | Kerberos braucht den Namen, keine IP-Adresse. Sonst die IP im Feld „Verbindungsadresse“ eintragen. |
 | Uhrzeit auf CertPilot-Host und Domänencontroller gleich (höchstens 5 Minuten Abweichung) | Kerberos lehnt sonst ab. NTP auf dem Docker-Host einschalten. |
@@ -46,7 +63,7 @@ Im Active Directory einen eigenen Benutzer anlegen, z. B. `certpilot`, mit
 langem Zufallspasswort. „Kennwort läuft nie ab“ setzen, sonst bricht die
 Verteilung irgendwann mit „Passwort abgelaufen“ ab.
 
-Das Konto braucht zwei Rechte:
+Das Konto braucht diese Rechte:
 
 1. **Lokaler Administrator auf dem Exchange-Server.** Das ist nötig, um
    Zertifikate in den Computerspeicher zu importieren und die IIS-Bindung zu
@@ -63,6 +80,24 @@ Das Konto braucht zwei Rechte:
 
    ```powershell
    Add-RoleGroupMember 'Server Management' -Member 'AD\certpilot'
+   ```
+
+   In einer normalen PowerShell gibt es das Cmdlet nicht („Die Benennung
+   Add-RoleGroupMember wurde nicht … erkannt“). Dort zuerst das Snap-in laden,
+   als eine Zeile:
+
+   ```powershell
+   Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn; Add-RoleGroupMember 'Server Management' -Member 'AD\certpilot'
+   ```
+
+   Prüfen mit `Get-RoleGroupMember 'Server Management'`.
+
+3. **Remote-PowerShell für Exchange erlaubt.** Das ist Standard. Prüfen und
+   bei Bedarf einschalten (Exchange-Verwaltungsshell):
+
+   ```powershell
+   Get-User certpilot | Format-List RemotePowerShellEnabled
+   Set-User certpilot -RemotePowerShellEnabled $true
    ```
 
 `AD` steht hier für den NetBIOS-Namen der Domäne. Domänen-Admin oder
@@ -82,6 +117,18 @@ Erwartet: Dienst „Running“, ein Listener mit `Transport = HTTP`, `Port = 598
 und `Kerberos = true`. Fehlt der Listener, richtet `winrm quickconfig` ihn ein.
 `AllowUnencrypted` bleibt auf `false`: CertPilot verschlüsselt selbst.
 
+Den Exchange-Endpunkt prüft man von einem Admin-Rechner in der Domäne so (mit
+den Zugangsdaten des Dienstkontos):
+
+```powershell
+$s = New-PSSession -ConfigurationName Microsoft.Exchange -ConnectionUri http://exchange.ad.example.org/PowerShell/ -Authentication Kerberos -Credential (Get-Credential AD\certpilot)
+Invoke-Command $s { Get-ExchangeCertificate | Select-Object Thumbprint, Services }
+Remove-PSSession $s
+```
+
+Am virtuellen Verzeichnis nichts ändern: Exchange richtet `/PowerShell` bei
+der Installation mit Kerberos ein (`Get-PowerShellVirtualDirectory | Format-List *Authentication*`).
+
 ### 3. Zugriff einschränken (empfohlen)
 
 Die Windows-Firewall-Regel „Windows-Remoteverwaltung (HTTP eingehend)“ so
@@ -95,6 +142,11 @@ Set-NetFirewallRule -Name WINRM-HTTP-In-TCP -RemoteAddress 192.0.2.50
 `192.0.2.50` durch die Adresse des Docker-Hosts ersetzen. Die Regel
 `WINRM-HTTP-In-TCP-PUBLIC` gilt nur im Profil „Öffentlich“ und sollte auf
 einem Server im Domänennetz nicht nötig sein.
+
+Port 80 nutzen auch Outlook-Clients und interne Dienste (Umleitung auf HTTPS,
+Autodiscover). Ihn deshalb nicht auf den CertPilot-Host beschränken. Der
+Endpunkt `/PowerShell` nimmt nur Kerberos-Anmeldungen von Konten mit
+Exchange-Rollen an.
 
 ### 4. Ziel in CertPilot anlegen
 
@@ -124,6 +176,7 @@ EC-Schlüssel steht bei der Verteilung ein Hinweis.
 | Server (FQDN) | Vollständiger Name des Exchange-Servers im AD, z. B. `exchange.ad.example.org`. Keine IP, kein Alias wie `mail.example.org`. |
 | Verbindungsadresse | Optional. IP-Adresse für die Verbindung, wenn der Name vom CertPilot-Host aus nicht auflösbar ist. Kerberos nutzt trotzdem den Namen. |
 | WinRM-Port | Standard 5985. |
+| Exchange-PowerShell-Port | Port des Endpunkts `/PowerShell` im IIS. Standard 80. |
 | Kerberos-Realm | AD-Domäne in Großbuchstaben, z. B. `AD.EXAMPLE.ORG`. Leer: aus dem Servernamen abgeleitet. |
 | Domänencontroller | Optional, kommagetrennt, z. B. `dc1.ad.example.org, dc2.ad.example.org`. Leer: Suche per DNS. |
 | Benutzer | `certpilot`, `certpilot@ad.example.org` oder `AD\certpilot`. |
@@ -177,12 +230,14 @@ einschalten.
 
 ## Ablauf
 
-1. Stand lesen: Zertifikate, HTTPS-Bindung der Default Web Site,
-   SMTP-Standardzertifikat, IMAP/POP-Namen.
+1. Beide Sitzungen öffnen (WinRM und Exchange-PowerShell). Stand lesen:
+   Zertifikate, HTTPS-Bindung der Default Web Site, SMTP-Standardzertifikat,
+   IMAP/POP-Namen.
 2. Ist das Zertifikat noch nicht da (gleicher Thumbprint): als PFX mit
    zufälligem Einmalpasswort in den Computerspeicher importieren. Der
    Anzeigename ist „CertPilot <Name> bis <Datum>“. Die Zwischenzertifikate
-   kommen nach „Zwischenzertifizierungsstellen“.
+   kommen nach „Zwischenzertifizierungsstellen“. Danach muss Exchange das
+   Zertifikat mit `Get-ExchangeCertificate` sehen.
 3. `Enable-ExchangeCertificate` für die gewählten Dienste.
 4. IMAP/POP: `Set-ImapSettings`/`Set-PopSettings -X509CertificateName`,
    Dienste neu starten.
@@ -208,6 +263,9 @@ würde. Er ändert nichts.
 | Anmeldung angenommen, Zugriff aber verweigert | Das Konto ist nicht lokaler Administrator auf dem Exchange-Server. |
 | Keine Antwort von …:5985 | WinRM-Dienst, Listener und Firewall-Regel prüfen. |
 | Exchange meldet: … RBAC … / Cmdlet nicht gefunden | Konto fehlt in „Server Management“. |
+| Active Directory operation failed on . The supplied credential … is invalid | Doppel-Hop, kam bis 0.22.0 vor. Ab 0.22.1 laufen die Exchange-Cmdlets über `/PowerShell`, CertPilot aktualisieren. |
+| Exchange-Endpunkt /PowerShell (Port 80): Keine Antwort … | Port 80 vom Docker-Host zum Exchange-Server freigeben (direkt, nicht über den Reverse-Proxy). |
+| Exchange-Endpunkt /PowerShell (Port 80): … Zugriff verweigert | Konto fehlt in „Server Management“ oder `RemotePowerShellEnabled` ist aus. |
 | IIS nutzt noch … | Bindung der Default Web Site von Hand prüfen: IIS-Manager → Default Web Site → Bindungen → https. |
 | Reverse-Proxy passt nicht zum Exchange-Server | Zuweisung am Proxy verteilen und prüfen. |
 

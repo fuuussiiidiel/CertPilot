@@ -1,46 +1,45 @@
-"""Exchange-Verwaltung über PowerShell (Exchange-Snap-in) in einer WinRM-Sitzung.
+"""Exchange-Verwaltung über zwei PowerShell-Sitzungen zum selben Server.
 
-Jede Methode schickt ein kleines Skript. Das Skript gibt genau ein JSON-Objekt
-aus; Fehler fängt es selbst ab und meldet sie als {"error": "..."}.
-Alle Werte aus CertPilot gehen über ps_quote() in das Skript (nur Text in
-einfachen Anführungszeichen, nichts wird ausgewertet).
+Warum zwei? Exchange-Cmdlets brauchen Zugriff aufs Active Directory. Über
+WinRM (Port 5985) ist die Anmeldung eine Netzwerkanmeldung ohne Passwort auf
+dem Server; das Exchange-Snap-in kann damit nicht weiter zum Domänencontroller
+(„Doppel-Hop“, Fehler „Active Directory operation failed on . The supplied
+credential … is invalid“). Deshalb:
+
+- win: WinRM von Windows (/wsman, Port 5985). Nur Dinge ohne AD: Zertifikat in
+  den Computerspeicher importieren, HTTPS-Bindung der Default Web Site lesen,
+  Dienste neu starten. Kleine Skripte, Antwort als JSON.
+- ex: der eigene Remoting-Endpunkt von Exchange im IIS (/PowerShell,
+  Konfiguration Microsoft.Exchange), genau wie die Exchange-Verwaltungsshell.
+  Dort führt Exchange die Cmdlets selbst aus (mit RBAC), der Zugriff aufs AD
+  läuft über den Exchange-Server. Der Endpunkt kennt keine Skripte, nur
+  einzelne Cmdlets mit Parametern.
+
+Alle Werte aus CertPilot gehen in Skripte nur über ps_quote(), an Cmdlets nur
+als Parameter (nichts wird ausgewertet).
 """
 
 import base64
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
 
-from certpilot.modules.common.winrm import WinRmError, ps_quote
+from certpilot.modules.common.winrm import SWITCH, WinRmError, prop, ps_quote
 
 PRELUDE = r"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Out-CP($o) { ConvertTo-Json -InputObject $o -Depth 6 -Compress }
-function Get-CPCerts {
-  @(Get-ExchangeCertificate -Server $env:COMPUTERNAME | ForEach-Object {
-    @{ thumbprint = [string]$_.Thumbprint; name = [string]$_.FriendlyName; subject = [string]$_.Subject;
-       services = [string]$_.Services; not_after = $_.NotAfter.ToString('yyyy-MM-dd'); self_signed = [bool]$_.IsSelfSigned }
-  })
-}
-function Get-CPState {
+"""
+
+STATE_SCRIPT = r"""
   Import-Module WebAdministration
   $b = Get-WebBinding -Name 'Default Web Site' -Protocol https |
        Where-Object { $_.bindingInformation -like '*:443:*' } | Select-Object -First 1
   $iis = ''
   if ($b) { $iis = [string]$b.certificateHash }
-  $imap = ''; $pop = ''
-  try { $imap = [string](Get-ImapSettings -Server $env:COMPUTERNAME).X509CertificateName } catch { }
-  try { $pop = [string](Get-PopSettings -Server $env:COMPUTERNAME).X509CertificateName } catch { }
-  @{ iis = $iis.ToUpper();
-     smtp = ([string](Get-TransportService -Identity $env:COMPUTERNAME).InternalTransportCertificateThumbprint).ToUpper();
-     imap = $imap; pop = $pop; certs = Get-CPCerts }
-}
-"""
-
-SNAPIN = r"""
-  if (-not (Get-Command Get-ExchangeCertificate -ErrorAction SilentlyContinue)) {
-    Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn
-  }
+  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper();
+            user = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 """
 
 SERVICE_NAMES = {"iis": "IIS", "smtp": "SMTP", "imap": "IMAP", "pop": "POP"}
@@ -48,7 +47,7 @@ RESTART = {"imap": "MSExchangeIMAP4, MSExchangeIMAP4BE", "pop": "MSExchangePOP3,
 
 
 def wrap(body: str) -> str:
-    return PRELUDE + "try {\n" + SNAPIN + body + "\n} catch {\n  Out-CP @{ error = [string]$_.Exception.Message }\n}\n"
+    return PRELUDE + "try {\n" + body + "\n} catch {\n  Out-CP @{ error = [string]$_.Exception.Message }\n}\n"
 
 
 @dataclass
@@ -77,19 +76,28 @@ class ExState:
         return next((c for c in self.certs if c.thumbprint == thumbprint.upper()), None)
 
 
-def parse_services(value: str) -> list[str]:
+def parse_services(value) -> list[str]:
     return [part.strip() for part in str(value or "").split(",") if part.strip() and part.strip() != "None"]
 
 
-def parse_state(data: dict) -> ExState:
-    certs = []
-    for entry in data.get("certs") or []:
-        if isinstance(entry, dict) and entry.get("thumbprint"):
-            certs.append(ExCert(str(entry["thumbprint"]).upper(), str(entry.get("name") or ""),
-                                str(entry.get("subject") or ""), parse_services(entry.get("services", "")),
-                                str(entry.get("not_after") or ""), bool(entry.get("self_signed"))))
-    return ExState(str(data.get("iis") or "").upper(), str(data.get("smtp") or "").upper(),
-                   str(data.get("imap") or ""), str(data.get("pop") or ""), certs)
+def _text(value) -> str:
+    return "" if value is None else str(value)
+
+
+def _date(value) -> str:
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    return _text(value)[:10]
+
+
+def parse_cert(obj) -> ExCert | None:
+    """Ein Objekt von Get-ExchangeCertificate (deserialisiert von pypsrp)."""
+    thumbprint = _text(prop(obj, "Thumbprint")).upper()
+    if not thumbprint:
+        return None
+    return ExCert(thumbprint, _text(prop(obj, "FriendlyName")), _text(prop(obj, "Subject")),
+                  parse_services(prop(obj, "Services")), _date(prop(obj, "NotAfter")),
+                  str(prop(obj, "IsSelfSigned")).lower() == "true")
 
 
 def parse_output(text: str) -> dict:
@@ -103,40 +111,58 @@ def parse_output(text: str) -> dict:
                 continue
             if isinstance(data, dict):
                 if data.get("error"):
-                    raise WinRmError(f"Exchange meldet: {data['error']}")
+                    raise WinRmError(f"Windows meldet: {data['error']}")
                 return data
     raise WinRmError(f"Unerwartete Antwort vom Server: {text.strip()[:300] or '(leer)'}")
 
 
 class ExchangeApi:
-    """Befehle an einen Exchange-Server. session: Objekt mit run(script) -> str (WinRmSession)."""
+    """Befehle an einen Exchange-Server.
 
-    def __init__(self, session):
-        self.session = session
+    win: Sitzung mit run(script) -> str (WinRM von Windows)
+    ex:  Sitzung mit call(cmdlet, **parameter) -> list (Exchange-Endpunkt)
+    """
 
-    def _call(self, body: str) -> dict:
-        return parse_output(self.session.run(wrap(body)))
+    def __init__(self, win, ex):
+        self.win, self.ex = win, ex
+        self._server = ""
 
-    def info(self) -> dict:
-        data = self._call(r"""
-  $srv = Get-ExchangeServer -Identity $env:COMPUTERNAME
-  $s = Get-CPState
-  $s.computer = [string]$env:COMPUTERNAME
-  $s.fqdn = [string]$srv.Fqdn
-  $s.version = [string]$srv.AdminDisplayVersion
-  $s.roles = [string]$srv.ServerRole
-  $s.user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-  Out-CP $s
-""")
-        data["state"] = parse_state(data)
-        return data
+    def _script(self, body: str) -> dict:
+        return parse_output(self.win.run(wrap(body)))
+
+    @property
+    def server(self) -> str:
+        """Computername des Exchange-Servers (für -Server/-Identity)."""
+        if not self._server:
+            self._server = str(self._script(STATE_SCRIPT).get("computer") or "")
+        return self._server
+
+    def _first(self, cmdlet: str, **parameters):
+        result = self.ex.call(cmdlet, **parameters)
+        return result[0] if result else None
 
     def state(self) -> ExState:
-        return parse_state(self._call("  Out-CP (Get-CPState)"))
+        local = self._script(STATE_SCRIPT)
+        self._server = str(local.get("computer") or self._server)
+        certs = [c for c in (parse_cert(o) for o in self.ex.call("Get-ExchangeCertificate", Server=self.server)) if c]
+        transport = self._first("Get-TransportService", Identity=self.server)
+        imap = self._first("Get-ImapSettings", Server=self.server)
+        pop = self._first("Get-PopSettings", Server=self.server)
+        return ExState(_text(local.get("iis")).upper(),
+                       _text(prop(transport, "InternalTransportCertificateThumbprint")).upper(),
+                       _text(prop(imap, "X509CertificateName")), _text(prop(pop, "X509CertificateName")), certs)
+
+    def info(self) -> dict:
+        local = self._script(STATE_SCRIPT)
+        self._server = str(local.get("computer") or "")
+        server = self._first("Get-ExchangeServer", Identity=self.server)
+        return {"computer": self._server, "user": local.get("user", ""),
+                "fqdn": _text(prop(server, "Fqdn")), "version": _text(prop(server, "AdminDisplayVersion")),
+                "state": self.state()}
 
     def import_pfx(self, pfx: bytes, password: str, friendly_name: str) -> str:
-        """Schlüssel und Zertifikat in LocalMachine\\My, Zwischenzertifikate in LocalMachine\\CA."""
-        data = self._call(f"""
+        """Schlüssel und Zertifikat in LocalMachine\\My, Zwischenzertifikate in LocalMachine\\CA (über WinRM)."""
+        data = self._script(f"""
   $data = [Convert]::FromBase64String({ps_quote(base64.b64encode(pfx).decode())})
   $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'MachineKeySet,PersistKeySet'
   $all = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
@@ -152,30 +178,27 @@ class ExchangeApi:
     }}
   }} finally {{ $my.Close(); $ca.Close() }}
   if (-not $tp) {{ throw 'Die PFX-Datei enthält keinen privaten Schlüssel.' }}
-  $null = Get-ExchangeCertificate -Server $env:COMPUTERNAME -Thumbprint $tp
   Out-CP @{{ thumbprint = $tp.ToUpper() }}
 """)
-        return str(data.get("thumbprint") or "").upper()
+        thumbprint = str(data.get("thumbprint") or "").upper()
+        # Sieht Exchange das Zertifikat? (Sonst scheitert Enable-ExchangeCertificate mit einer unklaren Meldung.)
+        self.ex.call("Get-ExchangeCertificate", Server=self.server, Thumbprint=thumbprint)
+        return thumbprint
 
     def enable(self, thumbprint: str, services: list[str]) -> None:
         names = ", ".join(SERVICE_NAMES[s] for s in services)
-        self._call(f"""
-  Enable-ExchangeCertificate -Server $env:COMPUTERNAME -Thumbprint {ps_quote(thumbprint)} -Services {ps_quote(names)} -Force
-  Out-CP @{{ ok = $true }}
-""")
+        self.ex.call("Enable-ExchangeCertificate", Server=self.server, Thumbprint=thumbprint, Services=names,
+                     Force=SWITCH)
 
     def set_mail_name(self, protocol: str, name: str) -> None:
-        """IMAP/POP: X509CertificateName setzen und die Dienste (falls sie laufen) neu starten."""
+        """IMAP/POP: X509CertificateName setzen (Exchange), Dienste neu starten, falls sie laufen (WinRM)."""
         cmdlet = "Set-ImapSettings" if protocol == "imap" else "Set-PopSettings"
-        self._call(f"""
-  {cmdlet} -Server $env:COMPUTERNAME -X509CertificateName {ps_quote(name)}
+        self.ex.call(cmdlet, Server=self.server, X509CertificateName=name)
+        self._script(f"""
   Get-Service {RESTART[protocol]} -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Running' }} |
     Restart-Service -Force
   Out-CP @{{ ok = $true }}
 """)
 
     def remove(self, thumbprint: str) -> None:
-        self._call(f"""
-  Remove-ExchangeCertificate -Server $env:COMPUTERNAME -Thumbprint {ps_quote(thumbprint)} -Confirm:$false
-  Out-CP @{{ ok = $true }}
-""")
+        self.ex.call("Remove-ExchangeCertificate", Server=self.server, Thumbprint=thumbprint, Confirm=False)

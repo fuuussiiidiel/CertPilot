@@ -3,6 +3,17 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.22.1] – 2026-12-14
+
+### Behoben
+- **Exchange: „Active Directory operation failed on . The supplied credential … is invalid“.** Das Exchange-Snap-in in der WinRM-Sitzung konnte das Active Directory nicht erreichen (Kerberos-Doppel-Hop). Die Exchange-Cmdlets laufen jetzt über den Exchange-eigenen PowerShell-Endpunkt `/PowerShell` im IIS (Port 80, Kerberos, verschlüsselt), wie bei der Exchange-Verwaltungsshell. Über WinRM (Port 5985) laufen nur noch Zertifikatsimport, IIS-Bindung und Neustart der IMAP/POP-Dienste. Keine Delegierung, kein CredSSP.
+
+### Neu
+- Exchange-Ziel: Feld „Exchange-PowerShell-Port“ (Standard 80). **Port 80 vom Docker-Host zum Exchange-Server muss erreichbar sein.**
+
+### Doku
+- Exchange: beide Endpunkte und der Doppel-Hop erklärt, Einzeiler mit `Add-PSSnapin` für normale PowerShell, `RemotePowerShellEnabled`, Prüfung des Endpunkts, neue Einträge in der Fehlersuche.
+
 ## [0.22.0] – 2026-12-14
 
 Sicherheitsüberarbeitung nach einem Code-Review.

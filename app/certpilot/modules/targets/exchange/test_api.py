@@ -7,17 +7,8 @@ import pytest
 
 from certpilot.modules.common import winrm
 from certpilot.modules.common.winrm import WinRm, WinRmError, explain, krb5_conf, principal, ps_quote, realm_for
-from certpilot.modules.targets.exchange.api import ExchangeApi, parse_output, parse_state
-
-
-class FakeSession:
-    def __init__(self, *answers: str):
-        self.answers = list(answers)
-        self.scripts: list[str] = []
-
-    def run(self, script: str) -> str:
-        self.scripts.append(script)
-        return self.answers.pop(0)
+from certpilot.modules.common.winrm import SWITCH
+from certpilot.modules.targets.exchange.api import ExchangeApi, parse_cert, parse_output
 
 
 def test_ps_quote_wertet_nichts_aus():
@@ -71,8 +62,8 @@ def test_winrm_nur_kerberos_und_verschluesselt(monkeypatch):
             seen["closed"] = True
 
     class FakePool:
-        def __init__(self, wsman):
-            pass
+        def __init__(self, wsman, configuration_name):
+            seen["configuration_name"] = configuration_name
 
         def open(self):
             pass
@@ -96,6 +87,14 @@ def test_winrm_nur_kerberos_und_verschluesselt(monkeypatch):
     assert "kdc = dc1.ad.example.org" in seen["krb5_config"]
     assert seen["ccache"].startswith("MEMORY:")
     assert seen["closed"]
+    assert seen["path"] == "wsman" and seen["port"] == 5985
+    assert seen["configuration_name"] == "Microsoft.PowerShell"
+    seen.clear()
+    with WinRm("exchange.ad.example.org", "certpilot", "geheim", port=80, path="PowerShell",
+               configuration_name="Microsoft.Exchange").session():
+        pass
+    assert seen["path"] == "PowerShell" and seen["port"] == 80 and seen["auth"] == "kerberos"
+    assert seen["encryption"] == "always" and seen["configuration_name"] == "Microsoft.Exchange"
     assert "KRB5_CONFIG" not in os.environ  # wieder aufgeräumt
 
 
@@ -110,7 +109,7 @@ def test_winrm_fehler_wird_erklaert(monkeypatch):
             pass
 
     class Pool:
-        def __init__(self, wsman):
+        def __init__(self, wsman, **kwargs):
             pass
 
         def open(self):
@@ -133,38 +132,107 @@ def test_winrm_ip_wird_abgelehnt():
 
 def test_parse_output():
     assert parse_output('WARNUNG: irgendwas\n{"ok":true}') == {"ok": True}
-    with pytest.raises(WinRmError, match="Exchange meldet: kaputt"):
+    with pytest.raises(WinRmError, match="Windows meldet: kaputt"):
         parse_output('{"error":"kaputt"}')
     with pytest.raises(WinRmError, match="Unerwartete Antwort"):
         parse_output("")
 
 
-def test_parse_state():
-    state = parse_state({"iis": "ab", "smtp": "AB", "imap": "mail.example.org", "certs": [
-        {"thumbprint": "ab", "name": "CertPilot x", "services": "IMAP, POP, IIS, SMTP", "not_after": "2027-01-01"},
-        {"thumbprint": "cd", "services": "None"},
-        {"name": "ohne Thumbprint"},
-    ]})
-    assert state.iis == "AB" and state.cert("ab").services == ["IMAP", "POP", "IIS", "SMTP"]
-    assert state.cert("CD").services == []
-    assert len(state.certs) == 2
+class PsObject:
+    """So liefert pypsrp deserialisierte Objekte (GenericComplexObject)."""
+
+    def __init__(self, **props):
+        self.adapted_properties = props
+        self.extended_properties = {}
 
 
-def test_skripte():
-    session = FakeSession(json.dumps({"thumbprint": "ab"}), '{"ok":true}', '{"ok":true}', '{"ok":true}')
-    api = ExchangeApi(session)
-    assert api.import_pfx(b"\x00pfx", "pa'ss", "CertPilot *.example.org bis 2027-01-01") == "AB"
+class Enum:
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+
+def test_parse_cert():
+    from datetime import datetime, timezone
+
+    cert = parse_cert(PsObject(Thumbprint="ab", FriendlyName="CertPilot x", Subject="CN=x",
+                               Services=Enum("IMAP, POP, IIS, SMTP"), IsSelfSigned=False,
+                               NotAfter=datetime(2027, 1, 2, tzinfo=timezone.utc)))
+    assert cert.thumbprint == "AB" and cert.services == ["IMAP", "POP", "IIS", "SMTP"]
+    assert cert.not_after == "2027-01-02" and not cert.self_signed
+    assert parse_cert(PsObject(Thumbprint="cd", Services=Enum("None"))).services == []
+    assert parse_cert(PsObject(FriendlyName="ohne")) is None
+
+
+class FakeEx:
+    """Exchange-Endpunkt: nur Cmdlets mit Parametern, keine Skripte."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, cmdlet, **params):
+        self.calls.append((cmdlet, params))
+        if cmdlet == "Get-ExchangeCertificate":
+            return [PsObject(Thumbprint="AB", FriendlyName="CertPilot", Services=Enum("IIS, SMTP"))]
+        if cmdlet == "Get-TransportService":
+            return [PsObject(InternalTransportCertificateThumbprint="ab")]
+        if cmdlet in ("Get-ImapSettings", "Get-PopSettings"):
+            return [PsObject(X509CertificateName="mail.example.org")]
+        if cmdlet == "Get-ExchangeServer":
+            return [PsObject(Fqdn="exchange.ad.example.org", AdminDisplayVersion="Version 15.2")]
+        return []
+
+
+class FakeWin:
+    def __init__(self):
+        self.scripts: list[str] = []
+
+    def run(self, script):
+        self.scripts.append(script)
+        if "Get-WebBinding" in script:
+            return '{"computer":"EXCHANGE","iis":"ab","user":"AD\\\\certpilot"}'
+        if "FromBase64String" in script:
+            return '{"thumbprint":"ab"}'
+        return '{"ok":true}'
+
+
+def test_exchange_cmdlets_nur_am_exchange_endpunkt():
+    """Kein Exchange-Cmdlet und kein Snap-in in der WinRM-Sitzung (Doppel-Hop), dort nur Windows-Dinge."""
+    win, ex = FakeWin(), FakeEx()
+    api = ExchangeApi(win, ex)
+    state = api.state()
+    assert state.iis == "AB" and state.smtp == "AB" and state.imap == "mail.example.org"
+    assert state.cert("ab").services == ["IIS", "SMTP"]
+    assert api.import_pfx(b"\x00pfx", "pa'ss", "CertPilot *.example.org bis 2027-01-02") == "AB"
     api.enable("AB", ["iis", "smtp"])
     api.set_mail_name("imap", "mail.example.org")
     api.remove("CD")
-    imp, ena, imap, rem = session.scripts
-    for script in session.scripts:
-        assert "Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn" in script
-        assert "$ErrorActionPreference = 'Stop'" in script
+    assert api.info()["fqdn"] == "exchange.ad.example.org"
+
+    for script in win.scripts:
+        assert "ExchangeCertificate" not in script and "PSSnapin" not in script and "Set-Imap" not in script
+    imp = next(s for s in win.scripts if "FromBase64String" in s)
     assert "'pa''ss'" in imp and "MachineKeySet,PersistKeySet" in imp and "'AHBmeA=='" in imp
-    assert "-Thumbprint 'AB' -Services 'IIS, SMTP' -Force" in ena
-    assert "Set-ImapSettings" in imap and "MSExchangeIMAP4" in imap and "'mail.example.org'" in imap
-    assert "Remove-ExchangeCertificate" in rem and "'CD'" in rem and "-Confirm:$false" in rem
+    assert any("MSExchangeIMAP4" in s and "Restart-Service" in s for s in win.scripts)
+
+    calls = {name: params for name, params in ex.calls}
+    assert calls["Enable-ExchangeCertificate"] == {"Server": "EXCHANGE", "Thumbprint": "AB",
+                                                   "Services": "IIS, SMTP", "Force": SWITCH}
+    assert calls["Set-ImapSettings"] == {"Server": "EXCHANGE", "X509CertificateName": "mail.example.org"}
+    assert calls["Remove-ExchangeCertificate"] == {"Server": "EXCHANGE", "Thumbprint": "CD", "Confirm": False}
+    assert ("Get-ExchangeCertificate", {"Server": "EXCHANGE", "Thumbprint": "AB"}) in ex.calls
+
+
+def test_exchange_endpunkt_konfiguration(tmp_path):
+    from certpilot.modules.base import ModuleContext
+    from certpilot.modules.targets.exchange.module import Module
+
+    mod = Module(Module.Config(host="exchange.ad.example.org", password="x"), ModuleContext("E", tmp_path))
+    ex, win = mod.exchange_endpoint(), mod.winrm()
+    assert (ex.port, ex.path, ex.configuration_name) == (80, "PowerShell", "Microsoft.Exchange")
+    assert (win.port, win.path, win.configuration_name) == (5985, "wsman", "Microsoft.PowerShell")
 
 
 def test_kein_ntlm_im_code():
