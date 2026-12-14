@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "certpilot"
+version = "0.20.1"
+description = "Zentrale Verwaltung und Verteilung von TLS-Zertifikaten"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+# Versionen bewusst fest angegeben, damit Builds reproduzierbar sind.
+# Bei Änderungen die Tabelle "Fremdkomponenten" in der README anpassen.
+dependencies = [
+    "fastapi==0.168.0",
+    "uvicorn==0.56.0",
+    "pydantic-settings==2.16.4",
+    "sqlalchemy==2.1.10",
+    "psycopg[binary]==3.3.10",
+    "alembic==1.20.1",
+    "argon2-cffi==25.1.0",
+    "cryptography==51.0.1",
+    "python-multipart==0.0.34",
+    "markdown-it-py==4.3.0",
+    "paramiko==5.1.0",
+    "segno==1.6.6",
+]
+
+[project.scripts]
+certpilot = "certpilot.cli:main"
+
+[project.optional-dependencies]
+# Nur für Entwicklung und Tests, nicht im Container-Image.
+dev = [
+    "pytest==9.2.0",
+    "httpx2==2.18.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["app"]
+
+[tool.setuptools.package-data]
+certpilot = ["db/migrations/script.py.mako"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "app/certpilot/modules"]
+pythonpath = ["app"]

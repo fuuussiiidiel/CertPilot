@@ -1,0 +1,42 @@
+# --- Lokale Werkzeug-Konfiguration (gehört nicht ins Repository) ---
+CLAUDE.md
+.claude/
+
+# --- Geheimnisse und Laufzeitdaten ---
+# Nur .env.example (mit Platzhaltern) wird versioniert.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Laufzeitordner, falls die App lokal (ohne Docker) gestartet wird
+/postgres/
+/data/
+/certs/
+/logs/
+/backups/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# --- Weboberfläche (Node) ---
+node_modules/
+
+# --- Editoren / Betriebssystem ---
+.vscode/
+.idea/
+*.swp
+.DS_Store

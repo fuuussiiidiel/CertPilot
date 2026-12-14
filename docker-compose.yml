@@ -1,0 +1,83 @@
+# CertPilot – docker-compose
+#
+# Erwartete Ablage auf dem Host (siehe docs/installation.md):
+#
+#   /home/certpilot/
+#   ├── app/                  Git-Checkout dieses Repositorys
+#   ├── docker-compose.yml -> app/docker-compose.yml   (symbolischer Link)
+#   ├── .env                  Konfiguration und Geheimnisse (Rechte 600)
+#   ├── postgres/             Daten der PostgreSQL-Datenbank
+#   ├── data/                 Arbeitsdaten von CertPilot (z. B. ACME-Konto)
+#   ├── certs/                Zertifikate und privaten Schlüssel
+#   ├── logs/                 Protokolldateien
+#   └── backups/              Sicherungen (von CertPilot und von Hand)
+#
+# Es werden ausschließlich Bind-Mounts in Unterordner von CERTPILOT_HOME
+# verwendet, keine benannten oder anonymen Docker-Volumes. Eine Sicherung
+# von /home/certpilot enthält damit alles.
+#
+# Alle Pfade sind absolut über CERTPILOT_HOME angegeben. So funktioniert die
+# Datei unabhängig davon, ob sie über den symbolischen Link oder direkt aus
+# app/ aufgerufen wird.
+
+name: certpilot
+
+services:
+  # --- Datenbank -----------------------------------------------------------
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    # Läuft mit derselben Benutzer-ID wie die App, damit alle Dateien unter
+    # /home/certpilot dem Benutzer "certpilot" gehören.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-certpilot}
+      POSTGRES_USER: ${POSTGRES_USER:-certpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in der .env}
+    volumes:
+      # Ab PostgreSQL 18 liegt das Datenverzeichnis unterhalb von
+      # /var/lib/postgresql/<Version>/. Dadurch sind spätere Upgrades auf
+      # eine neue Hauptversion einfacher.
+      - ${CERTPILOT_HOME:-/home/certpilot}/postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Die Datenbank veröffentlicht keinen Port, sie ist nur für die App erreichbar.
+    networks: [certpilot]
+
+  # --- Anwendung -----------------------------------------------------------
+  app:
+    build:
+      context: ${CERTPILOT_HOME:-/home/certpilot}/app
+    image: certpilot:local
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-certpilot}
+      POSTGRES_USER: ${POSTGRES_USER:-certpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in der .env}
+      CERTPILOT_SECRET_KEY: ${CERTPILOT_SECRET_KEY:?CERTPILOT_SECRET_KEY fehlt in der .env}
+      TZ: ${TZ:-Europe/Berlin}
+      CERTPILOT_SESSION_HOURS: ${CERTPILOT_SESSION_HOURS:-12}
+      CERTPILOT_UI_HOSTNAMES: ${CERTPILOT_UI_HOSTNAMES:-}
+    volumes:
+      - ${CERTPILOT_HOME:-/home/certpilot}/data:/data
+      - ${CERTPILOT_HOME:-/home/certpilot}/certs:/certs
+      - ${CERTPILOT_HOME:-/home/certpilot}/logs:/logs
+      - ${CERTPILOT_HOME:-/home/certpilot}/backups:/backups
+    ports:
+      # Die Oberfläche spricht ausschließlich HTTPS (Port 8443 im Container),
+      # es gibt keinen HTTP-Port.
+      # Standard: nur auf dem Host selbst erreichbar. Für Zugriff aus dem LAN
+      # in der .env z. B. CERTPILOT_BIND=0.0.0.0 oder die LAN-IP des Hosts setzen.
+      - "${CERTPILOT_BIND:-127.0.0.1}:${CERTPILOT_PORT:-8443}:8443"
+    networks: [certpilot]
+
+networks:
+  certpilot: {}

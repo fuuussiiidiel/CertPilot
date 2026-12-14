@@ -1,0 +1,1 @@
+"""Datenbankzugriff (PostgreSQL über SQLAlchemy)."""

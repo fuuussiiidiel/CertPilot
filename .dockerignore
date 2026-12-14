@@ -1,0 +1,16 @@
+# Nur das, was das Image wirklich braucht, gelangt in den Build-Kontext.
+.git
+.env
+.env.*
+tests
+**/__pycache__
+**/*.pyc
+.venv
+.pytest_cache
+postgres
+data
+certs
+logs
+backups
+frontend/node_modules
+frontend/dist
