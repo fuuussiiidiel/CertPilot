@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from certpilot.core import formats
-from certpilot.modules.fields import field_extra
+from certpilot.modules.fields import admin_only_field_names, field_extra
 
 
 @dataclass
@@ -27,6 +27,7 @@ class FormField:
     secret: bool = False
     has_stored_secret: bool = False  # beim Bearbeiten: es gibt schon einen Wert
     placeholder: str = ""
+    admin_only: bool = False  # nur Administratoren dürfen den Wert ändern
     options: list[dict[str, str]] = field(default_factory=list)  # [{"value": …, "label": …}]
 
 
@@ -58,6 +59,7 @@ def build_fields(model: type[BaseModel], values: dict | None = None,
             secret=bool(extra.get("secret")),
             has_stored_secret=name in stored_secrets,
             placeholder=extra.get("placeholder", ""),
+            admin_only=bool(extra.get("admin_only")),
         )
         if ff.secret:
             ff.input = "password"
@@ -113,3 +115,17 @@ def parse_values(model: type[BaseModel], data: dict | None) -> dict:
                 continue
         result[name] = raw
     return result
+
+
+ADMIN_ONLY_MESSAGE = "Nur Administratoren dürfen diesen Wert setzen oder ändern."
+
+
+def admin_only_changes(model: type[BaseModel], config: BaseModel, stored: dict | None) -> dict[str, str]:
+    """Felder mit admin_only, deren neuer Wert vom gespeicherten (beim Anlegen: vom Standard) abweicht."""
+    errors = {}
+    for name in admin_only_field_names(model):
+        info = model.model_fields[name]
+        before = stored.get(name, info.default) if stored is not None else info.default
+        if getattr(config, name) != before:
+            errors[name] = ADMIN_ONLY_MESSAGE
+    return errors

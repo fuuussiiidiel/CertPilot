@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from certpilot.api import serialize
 from certpilot.api.deps import FieldErrors, bad_request, current_session, not_found, removal_report, username
-from certpilot.api.fields import describe, parse_values
+from certpilot.api.fields import admin_only_changes, describe, parse_values
 from certpilot.core import assignments, instances
 from certpilot.core.instances import InstanceError
 from certpilot.core.jobs import deploy_key, get_runner, issue_key
@@ -59,18 +59,21 @@ def _detail(a: Assignment) -> dict:
     return data
 
 
-def _validated(cls, data: dict):
+def _validated(cls, data: dict, session: LoginSession, stored: dict | None = None):
     try:
-        return cls.Assignment.model_validate(data)
+        config = cls.Assignment.model_validate(data)
     except ValidationError as exc:
         raise FieldErrors.from_validation(exc) from None
+    if not session.user.is_admin and (errors := admin_only_changes(cls.Assignment, config, stored)):
+        raise FieldErrors(errors, "Eigene Befehle dürfen nur Administratoren setzen oder ändern.")
+    return config
 
 
 @router.post("", status_code=201)
 def create(body: dict, session: LoginSession = Depends(current_session), db: Session = Depends(get_db)):
     cert, target = _certificate(db, body.get("certificate_id")), _target(db, body.get("target_id"))
     cls = _target_class(target)
-    config = _validated(cls, parse_values(cls.Assignment, body.get("values")))
+    config = _validated(cls, parse_values(cls.Assignment, body.get("values")), session)
     try:
         assignment = assignments.save(db, certificate=cert, target=target, label=str(body.get("label", "")),
                                       config=config, auto_deploy=bool(body.get("auto_deploy", True)),
@@ -94,7 +97,7 @@ def update(assignment_id: int, body: dict, session: LoginSession = Depends(curre
     cls = _target_class(a.target)
     box = instances.get_box()
     data = instances.merge_secrets(cls.Assignment, parse_values(cls.Assignment, body.get("values")), a.config, box)
-    config = _validated(cls, data)
+    config = _validated(cls, data, session, a.config)
     try:
         assignments.save(db, certificate=a.certificate, target=a.target, label=str(body.get("label", "")),
                          config=config, auto_deploy=bool(body.get("auto_deploy", True)),

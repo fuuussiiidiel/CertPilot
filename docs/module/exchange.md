@@ -101,7 +101,8 @@ Das Konto braucht diese Rechte:
    ```
 
 `AD` steht hier für den NetBIOS-Namen der Domäne. Domänen-Admin oder
-„Organization Management“ ist nicht nötig.
+„Organization Management“ ist nicht nötig. Enger als „Server Management“
+geht es mit einer eigenen Rollengruppe, siehe [Dienstkonto härten](#6-dienstkonto-härten-empfohlen).
 
 ### 2. WinRM prüfen
 
@@ -167,6 +168,77 @@ ECC-Unterstützung eigens eingeschaltet ist. Für Exchange beim Zertifikat in
 CertPilot den Schlüsseltyp **RSA 2048** (oder größer) wählen. Mit einem
 EC-Schlüssel steht bei der Verteilung ein Hinweis.
 
+### 6. Dienstkonto härten (empfohlen)
+
+Das Konto ist lokaler Administrator auf dem Exchange-Server. Es soll deshalb
+nur das können, was CertPilot braucht: sich per Kerberos über das Netz an
+WinRM und `/PowerShell` anmelden. Alles andere sperren.
+
+**Normale Windows-Anmeldung verhindern.** Ja, das geht, über
+Benutzerrechte in einer Gruppenrichtlinie. Am einfachsten eine Gruppe
+anlegen, z. B. `CertPilot-Dienstkonten`, das Konto aufnehmen und in einer
+GPO für alle Computer der Domäne (Domänencontroller eingeschlossen) unter
+*Computerkonfiguration → Richtlinien → Windows-Einstellungen →
+Sicherheitseinstellungen → Lokale Richtlinien → Zuweisen von
+Benutzerrechten* die Gruppe eintragen bei:
+
+| Richtlinie | Verhindert |
+|---|---|
+| Lokal anmelden verweigern | Anmeldung an Tastatur und Bildschirm, auch an der VM-Konsole |
+| Anmelden über Remotedesktopdienste verweigern | RDP |
+| Anmelden als Batchauftrag verweigern | geplante Aufgaben mit diesem Konto |
+| Anmelden als Dienst verweigern | Windows-Dienste mit diesem Konto |
+
+Diese Verweigerungen gelten auch für Administratoren. **Nicht** eintragen
+bei „Zugriff vom Netzwerk auf diesen Computer verweigern“: WinRM und
+`/PowerShell` sind Netzwerkanmeldungen, CertPilot käme sonst nicht mehr
+hinein. Danach auf dem Exchange-Server `gpupdate /force` und mit
+`gpresult /h bericht.html` prüfen, ob die Richtlinie greift.
+
+Das Feld „Anmelden an …“ (Arbeitsstationen) am AD-Benutzer **nicht**
+setzen. Es lässt nur Anmeldungen von den genannten Computern zu, der
+Docker-Host ist aber kein Domänencomputer. Die Verbindung von CertPilot
+würde dann abgelehnt.
+
+**Kerberos absichern.** Am AD-Benutzer:
+
+- in die Gruppe **„Protected Users“** aufnehmen. Dann gibt es für das Konto
+  kein NTLM, kein RC4 und keine Delegierung, Tickets laufen nach 4 Stunden ab,
+  und Windows speichert die Anmeldedaten nirgends zwischen. CertPilot nutzt
+  ohnehin nur Kerberos mit AES. Voraussetzung: Domänenfunktionsebene ab
+  Windows Server 2012 R2.
+- unter *Konto → Kontooptionen* „Konto ist vertraulich und kann nicht
+  delegiert werden“ und „Dieses Konto unterstützt Kerberos-AES-256-Bit-
+  Verschlüsselung“ einschalten.
+- danach das **Passwort neu setzen** (lang und zufällig, z. B. 32 Zeichen),
+  damit es AES-Schlüssel dazu gibt, und in CertPilot eintragen.
+  „Kennwort läuft nie ab“ bleibt gesetzt.
+
+**Kein Postfach.** Das Konto bekommt kein Exchange-Postfach. Ohne Postfach
+gibt es keine Anmeldung an Outlook im Web oder per ActiveSync.
+
+**Engere Exchange-Rechte statt „Server Management“.** „Server Management“
+erlaubt viel mehr als Zertifikate. Eine eigene Rollengruppe mit nur den
+nötigen Rollen (Exchange-Verwaltungsshell):
+
+```powershell
+New-RoleGroup 'CertPilot' -Roles 'Exchange Server Certificates', 'View-Only Configuration', 'POP3 And IMAP4 Protocols' -Members 'AD\certpilot'
+Remove-RoleGroupMember 'Server Management' -Member 'AD\certpilot'
+```
+
+`POP3 And IMAP4 Protocols` ist nur nötig, wenn CertPilot IMAP oder POP
+umstellen soll. Danach in CertPilot **Verbindung testen** und einen
+**Trockenlauf** machen. Meldet Exchange ein fehlendes Cmdlet, fehlt dem Konto
+eine Rolle.
+
+**Netz.** Port 5985 auf dem Exchange-Server nur für den Docker-Host und eure
+Admin-Rechner freigeben (siehe Schritt 3).
+
+**Überwachen.** Im Sicherheitsprotokoll des Exchange-Servers erscheinen
+Anmeldungen des Kontos als Ereignis 4624 mit Anmeldetyp 3 (Netzwerk) von
+der Adresse des Docker-Hosts. Fehlgeschlagene Versuche einer lokalen oder
+RDP-Anmeldung stehen als Ereignis 4625.
+
 ## Felder
 
 ### Ziel
@@ -231,7 +303,8 @@ einschalten.
 ## Ablauf
 
 1. Beide Sitzungen öffnen (WinRM und Exchange-PowerShell). Stand lesen:
-   Zertifikate, HTTPS-Bindung der Default Web Site, SMTP-Standardzertifikat,
+   Zertifikate im Computerspeicher (über WinRM) mit den Diensten laut
+   Exchange, HTTPS-Bindung der Default Web Site, SMTP-Standardzertifikat,
    IMAP/POP-Namen.
 2. Ist das Zertifikat noch nicht da (gleicher Thumbprint): als PFX mit
    zufälligem Einmalpasswort in den Computerspeicher importieren. Der
@@ -266,6 +339,8 @@ würde. Er ändert nichts.
 | Active Directory operation failed on . The supplied credential … is invalid | Doppel-Hop, kam bis 0.22.0 vor. Ab 0.22.1 laufen die Exchange-Cmdlets über `/PowerShell`, CertPilot aktualisieren. |
 | Exchange-Endpunkt /PowerShell (Port 80): Keine Antwort … | Port 80 vom Docker-Host zum Exchange-Server freigeben (direkt, nicht über den Reverse-Proxy). |
 | Exchange-Endpunkt /PowerShell (Port 80): … Zugriff verweigert | Konto fehlt in „Server Management“ oder `RemotePowerShellEnabled` ist aus. |
+| Hinweis: … Antwort(en) von Get-ExchangeCertificate nicht lesbar | Die Zertifikate stehen trotzdem in der Liste (aus dem Computerspeicher), nur die Dienste fehlen. Die Verteilung prüft IIS und SMTP selbst und funktioniert. Den Hinweis bitte als Fehler melden (ohne Servernamen). |
+| Hinweis: Get-ExchangeCertificate liefert keine Zertifikate | Dem Konto fehlt die Rolle „Exchange Server Certificates“ (in „Server Management“ enthalten). |
 | IIS nutzt noch … | Bindung der Default Web Site von Hand prüfen: IIS-Manager → Default Web Site → Bindungen → https. |
 | Reverse-Proxy passt nicht zum Exchange-Server | Zuweisung am Proxy verteilen und prüfen. |
 

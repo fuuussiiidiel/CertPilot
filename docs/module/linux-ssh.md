@@ -44,6 +44,7 @@ genauso. Diese Seite beschreibt alles Gemeinsame.
    Das Skript läuft in einer eigenen Subshell: Bei einem Fehler bricht nur das Skript ab („✘ … fehlgeschlagen“), nicht die SSH-Sitzung. Es kann gefahrlos mehrfach laufen. Nach neuen Zuweisungen mit Befehlen (mit sudo) einfach erneut einfügen.
 3. **Verbindung testen.** Beim ersten Mal steht dort „Server-Schlüssel: SHA256:… (neu gespeichert)“. Diesen Wert mit der Ausgabe des Skripts vergleichen. Stimmt er nicht überein, das Ziel löschen und der Sache nachgehen.
 4. Beim **Zertifikat** → **Zuweisung hinzufügen** → Ziel wählen → Felder ausfüllen (siehe unten), **Speichern**. Befehle ohne `sudo` eintragen, z. B. `systemctl reload postfix`; ob `sudo -n` davor kommt, entscheidet der Haken beim Ziel. Mit sudo danach das Skript von der Seite des Ziels noch einmal ausführen, damit die sudo-Regel die neuen Befehle kennt.
+   Prüfbefehl und Befehl nach dem Verteilen setzt und ändert nur ein Administrator. Bediener können Zuweisungen ohne Befehle anlegen und bei bestehenden Zuweisungen alles außer den Befehlen ändern.
 5. **Trockenlauf**, dann **Jetzt verteilen**. Danach verteilt CertPilot jede neue Version automatisch.
 6. Erst jetzt den Dienst auf die Dateien umstellen (z. B. in der Postfix-Konfiguration auf `/etc/ssl/certpilot/example.org/fullchain.pem` und `privkey.pem` verweisen) und einmal neu verteilen.
 

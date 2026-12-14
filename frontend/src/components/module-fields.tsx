@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { useIsAdmin } from "@/hooks/use-auth"
 import { cn } from "@/lib/utils"
 import type { FieldSpec } from "@/lib/types"
 
@@ -32,6 +33,7 @@ export function ModuleFields({
   idPrefix?: string
 }) {
   const set = (name: string, value: unknown) => onChange({ ...values, [name]: value })
+  const isAdmin = useIsAdmin()
 
   return (
     <div className="grid gap-5">
@@ -39,21 +41,30 @@ export function ModuleFields({
         const id = `${idPrefix}-${f.name}`
         const error = errors[f.name]
         const value = values[f.name]
+        const locked = f.admin_only && !isAdmin
+        const help = locked ? `${f.help ? `${f.help} ` : ""}Nur Administratoren können das ändern.` : f.help
         const label = (
           <span className="inline-flex items-center gap-1.5">
             {f.label}
             {f.required && <span className="text-destructive">*</span>}
             {f.secret && <Lock className="size-3 text-muted-foreground" aria-label="wird verschlüsselt gespeichert" />}
+            {locked && <Lock className="size-3 text-muted-foreground" aria-label="nur für Administratoren" />}
           </span>
         )
 
         if (f.input === "checkbox") {
           return (
             <div key={f.name} className="flex items-start gap-3">
-              <Switch id={id} checked={Boolean(value)} onCheckedChange={(v) => set(f.name, v)} className="mt-0.5" />
+              <Switch
+                id={id}
+                checked={Boolean(value)}
+                disabled={locked}
+                onCheckedChange={(v) => set(f.name, v)}
+                className="mt-0.5"
+              />
               <div className="grid gap-1">
                 <Label htmlFor={id}>{label}</Label>
-                {f.help && <p className="text-xs text-muted-foreground">{f.help}</p>}
+                {help && <p className="text-xs text-muted-foreground">{help}</p>}
                 {error && <p className="text-xs text-destructive">{error}</p>}
               </div>
             </div>
@@ -63,7 +74,7 @@ export function ModuleFields({
         let control
         if (f.input === "select") {
           control = (
-            <Select value={String(value ?? "")} onValueChange={(v) => set(f.name, v)}>
+            <Select value={String(value ?? "")} disabled={locked} onValueChange={(v) => set(f.name, v)}>
               <SelectTrigger id={id} className="w-full" aria-invalid={!!error}>
                 <SelectValue placeholder="Bitte wählen …" />
               </SelectTrigger>
@@ -84,6 +95,7 @@ export function ModuleFields({
               value={String(value ?? "")}
               placeholder={f.placeholder}
               aria-invalid={!!error}
+              readOnly={locked}
               onChange={(e) => set(f.name, e.target.value)}
             />
           )
@@ -97,6 +109,7 @@ export function ModuleFields({
               placeholder={f.placeholder}
               required={f.required}
               aria-invalid={!!error}
+              readOnly={locked}
               onChange={(e) => set(f.name, e.target.value)}
             />
           )
@@ -106,7 +119,7 @@ export function ModuleFields({
           <div key={f.name} className="grid gap-2">
             <Label htmlFor={id}>{label}</Label>
             {control}
-            {f.help && <p className={cn("text-xs text-muted-foreground")}>{f.help}</p>}
+            {help && <p className={cn("text-xs text-muted-foreground")}>{help}</p>}
             {error && <p className="text-xs text-destructive">{error}</p>}
           </div>
         )

@@ -29,3 +29,5 @@ ssl_certificate_key /etc/ssl/certpilot/example.org/privkey.pem;
 | Befehle mit sudo ausführen | Stellt `sudo -n` vor die beiden Befehle. Aus, wenn es auf dem Server kein sudo gibt (dann als root anmelden). |
 | Befehl: Konfiguration testen | Standard `nginx -t` |
 | Befehl: nginx neu laden | Standard `systemctl reload nginx` |
+
+Die beiden Befehle setzt und ändert nur ein Administrator. Bediener können das Ziel sonst bearbeiten, die Befehle bleiben dabei, wie sie sind.

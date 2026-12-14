@@ -18,10 +18,10 @@ from certpilot.modules.fields import field
 class Config(SshConfig):
     configtest_command: str = field("Befehl: Konfiguration testen", "Debian/Ubuntu: apache2ctl configtest; "
                                     "RHEL/Alma/Rocky: apachectl configtest", default="apache2ctl configtest",
-                                    min_length=1)
+                                    min_length=1, admin_only=True)
     reload_command: str = field("Befehl: Apache neu laden", "Debian/Ubuntu: systemctl reload apache2; "
                                 "RHEL/Alma/Rocky: systemctl reload httpd", default="systemctl reload apache2",
-                                min_length=1)
+                                min_length=1, admin_only=True)
 
 
 class Module(SshTargetBase):

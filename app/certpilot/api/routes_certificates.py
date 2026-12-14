@@ -9,7 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from certpilot.api import serialize
-from certpilot.api.deps import FieldErrors, bad_request, current_session, not_found, removal_report, username
+from certpilot.api.deps import (FieldErrors, admin_session, bad_request, current_session, not_found, removal_report,
+                               username)
 from certpilot.core import app_settings, assignments, certificates, instances
 from certpilot.core.certificates import KEY_TYPES, CertificateError
 from certpilot.core.events import record_event
@@ -261,8 +262,11 @@ def delete(certificate_id: int, remove_files: bool = False, session: LoginSessio
 
 @router.post("/{certificate_id}/versions/{version_id}/download")
 def download(certificate_id: int, version_id: int, body: DownloadBody,
-             session: LoginSession = Depends(current_session), db: Session = Depends(get_db)):
-    """Eine Version in einem Format der Formatbibliothek herunterladen (enthält den privaten Schlüssel)."""
+             session: LoginSession = Depends(admin_session), db: Session = Depends(get_db)):
+    """Eine Version in einem Format der Formatbibliothek herunterladen (enthält den privaten Schlüssel).
+
+    Nur für Administratoren.
+    """
     cert = _load(db, certificate_id)
     version = db.get(CertificateVersion, version_id)
     if version is None or version.certificate_id != cert.id:

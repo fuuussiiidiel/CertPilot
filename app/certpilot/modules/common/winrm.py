@@ -185,6 +185,9 @@ def prop(obj, name: str, default=None):
         values = getattr(obj, attr, None) or {}
         if name in values:
             return values[name]
+        for key, value in values.items():  # PowerShell unterscheidet Groß/Klein nicht
+            if isinstance(key, str) and key.lower() == name.lower():
+                return value
     if isinstance(obj, dict):
         return obj.get(name, default)
     return getattr(obj, name, default)

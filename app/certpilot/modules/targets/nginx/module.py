@@ -15,8 +15,10 @@ from certpilot.modules.fields import field
 
 
 class Config(SshConfig):
-    configtest_command: str = field("Befehl: Konfiguration testen", default="nginx -t", min_length=1)
-    reload_command: str = field("Befehl: nginx neu laden", default="systemctl reload nginx", min_length=1)
+    configtest_command: str = field("Befehl: Konfiguration testen", default="nginx -t", min_length=1,
+                                    admin_only=True)
+    reload_command: str = field("Befehl: nginx neu laden", default="systemctl reload nginx", min_length=1,
+                                admin_only=True)
 
 
 class Module(SshTargetBase):

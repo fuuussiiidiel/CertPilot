@@ -3,6 +3,20 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.23.0] – 2026-12-14
+
+### Sicherheit
+- **Rolle „Bediener“ enger:** Eigene Befehle für Zielserver (Prüf- und Neuladebefehl beim Linux-Server, Test- und Neuladebefehl bei nginx und Apache) setzen und ändern nur noch Administratoren. Bediener sehen die Felder gesperrt. Der Server lehnt jede Änderung daran ab, auch über die API. Neue Ziele eines Bedieners bekommen die Standardbefehle, neue Zuweisungen keine Befehle.
+- **Herunterladen von Zertifikaten mit privatem Schlüssel** nur noch für Administratoren.
+- Module können Felder als `admin_only` kennzeichnen.
+
+### Behoben
+- **Exchange: „0 Zertifikat(e) auf dem Server“** beim Verbindungstest, obwohl IIS und SMTP ein Zertifikat hatten. Die Zertifikatsliste kommt jetzt aus dem Computerspeicher über WinRM, die Dienste je Zertifikat weiter von Exchange. Kann CertPilot die Antwort von Exchange nicht lesen, zeigt der Verbindungstest einen Hinweis mit Objekttyp und Eigenschaftsnamen.
+
+### Doku
+- Exchange: Abschnitt „Dienstkonto härten“: normale Windows-Anmeldung per Gruppenrichtlinie verweigern, Protected Users, AES, kein Postfach, eigene Rollengruppe statt „Server Management“, Überwachung.
+- Benutzer und Rollen: Grenzen der Rolle „Bediener“.
+
 ## [0.22.1] – 2026-12-14
 
 ### Behoben

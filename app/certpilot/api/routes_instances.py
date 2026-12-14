@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from certpilot.api import serialize
 from certpilot.api.deps import FieldErrors, bad_request, current_session, not_found, removal_report, username
-from certpilot.api.fields import describe, parse_values
+from certpilot.api.fields import admin_only_changes, describe, parse_values
 from certpilot.core import assignments, instances, ssh_keys
 from certpilot.core.events import record_event
 from certpilot.core.jobs import deploy_key, get_runner
@@ -72,11 +72,14 @@ def make_router(prefix: str, kind: ModuleKind) -> APIRouter:
         db.commit()  # beim allerersten Mal wird der SSH-Schlüssel erzeugt
         return {"script": script, "problems": module.validate_config()}
 
-    def validated(cls: type[BaseModule], data: dict):
+    def validated(cls: type[BaseModule], data: dict, session: LoginSession, stored: dict | None = None):
         try:
-            return cls.Config.model_validate(data)
+            config = cls.Config.model_validate(data)
         except ValidationError as exc:
             raise FieldErrors.from_validation(exc) from None
+        if not session.user.is_admin and (errors := admin_only_changes(cls.Config, config, stored)):
+            raise FieldErrors(errors, "Eigene Befehle dürfen nur Administratoren setzen oder ändern.")
+        return config
 
     @router.get("")
     def list_instances(db: Session = Depends(get_db)):
@@ -93,7 +96,7 @@ def make_router(prefix: str, kind: ModuleKind) -> APIRouter:
         cls = get_registry().get(kind, str(body.get("module_id", "")))
         if cls is None:
             raise bad_request("Unbekanntes Modul.")
-        config = validated(cls, parse_values(cls.Config, body.get("values")))
+        config = validated(cls, parse_values(cls.Config, body.get("values")), session)
         try:
             inst = instances.save_instance(db, kind=kind, module_cls=cls, name=str(body.get("name", "")),
                                            config=config, username=username(session))
@@ -114,7 +117,7 @@ def make_router(prefix: str, kind: ModuleKind) -> APIRouter:
         inst, cls = load(db, instance_id)
         box = instances.get_box()
         data = instances.merge_secrets(cls.Config, parse_values(cls.Config, body.get("values")), inst.config, box)
-        config = validated(cls, data)
+        config = validated(cls, data, session, inst.config)
         try:
             instances.save_instance(db, kind=kind, module_cls=cls, name=str(body.get("name", "")), config=config,
                                     username=username(session), instance=inst, box=box)

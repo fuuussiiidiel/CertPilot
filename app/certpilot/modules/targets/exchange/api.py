@@ -21,6 +21,7 @@ als Parameter (nichts wird ausgewertet).
 
 import base64
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -38,7 +39,10 @@ STATE_SCRIPT = r"""
        Where-Object { $_.bindingInformation -like '*:443:*' } | Select-Object -First 1
   $iis = ''
   if ($b) { $iis = [string]$b.certificateHash }
-  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper();
+  $certs = @(Get-ChildItem Cert:\LocalMachine\My | ForEach-Object {
+    @{ thumbprint = $_.Thumbprint.ToUpper(); name = [string]$_.FriendlyName; subject = [string]$_.Subject;
+       not_after = $_.NotAfter.ToString('yyyy-MM-dd'); self_signed = ($_.Subject -eq $_.Issuer) } })
+  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper(); certs = $certs;
             user = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 """
 
@@ -71,6 +75,7 @@ class ExState:
     imap: str = ""  # X509CertificateName der IMAP-Einstellungen
     pop: str = ""
     certs: list[ExCert] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # Hinweise, z. B. wenn Exchange-Antworten nicht lesbar sind
 
     def cert(self, thumbprint: str) -> ExCert | None:
         return next((c for c in self.certs if c.thumbprint == thumbprint.upper()), None)
@@ -90,14 +95,38 @@ def _date(value) -> str:
     return _text(value)[:10]
 
 
+THUMBPRINT_IN_TEXT = re.compile(r"\[Thumbprint\]\s*([0-9A-Fa-f]{40})")
+
+
 def parse_cert(obj) -> ExCert | None:
     """Ein Objekt von Get-ExchangeCertificate (deserialisiert von pypsrp)."""
     thumbprint = _text(prop(obj, "Thumbprint")).upper()
+    if not thumbprint:
+        # Notfalls aus der Textform (X509Certificate2.ToString: „[Thumbprint] …“)
+        match = THUMBPRINT_IN_TEXT.search(_text(getattr(obj, "to_string", None) or obj))
+        thumbprint = match.group(1).upper() if match else ""
     if not thumbprint:
         return None
     return ExCert(thumbprint, _text(prop(obj, "FriendlyName")), _text(prop(obj, "Subject")),
                   parse_services(prop(obj, "Services")), _date(prop(obj, "NotAfter")),
                   str(prop(obj, "IsSelfSigned")).lower() == "true")
+
+
+def describe_object(obj) -> str:
+    """Kurzbeschreibung eines unlesbaren Objekts für Hinweise (Typ und Eigenschaftsnamen, keine Werte)."""
+    types = list(getattr(obj, "types", None) or [])
+    names = sorted({*(getattr(obj, "adapted_properties", None) or {}),
+                    *(getattr(obj, "extended_properties", None) or {})})
+    shown = ", ".join(names[:15]) + (" …" if len(names) > 15 else "")
+    return f"Typ {types[0] if types else type(obj).__name__}, Eigenschaften: {shown or 'keine'}"
+
+
+def store_cert(data: dict) -> ExCert | None:
+    thumbprint = _text(data.get("thumbprint")).upper()
+    if not thumbprint:
+        return None
+    return ExCert(thumbprint, _text(data.get("name")), _text(data.get("subject")), [],
+                  _text(data.get("not_after")), bool(data.get("self_signed")))
 
 
 def parse_output(text: str) -> dict:
@@ -144,13 +173,42 @@ class ExchangeApi:
     def state(self) -> ExState:
         local = self._script(STATE_SCRIPT)
         self._server = str(local.get("computer") or self._server)
-        certs = [c for c in (parse_cert(o) for o in self.ex.call("Get-ExchangeCertificate", Server=self.server)) if c]
+        certs, notes = self._certs(local)
         transport = self._first("Get-TransportService", Identity=self.server)
         imap = self._first("Get-ImapSettings", Server=self.server)
         pop = self._first("Get-PopSettings", Server=self.server)
         return ExState(_text(local.get("iis")).upper(),
                        _text(prop(transport, "InternalTransportCertificateThumbprint")).upper(),
-                       _text(prop(imap, "X509CertificateName")), _text(prop(pop, "X509CertificateName")), certs)
+                       _text(prop(imap, "X509CertificateName")), _text(prop(pop, "X509CertificateName")), certs,
+                       notes)
+
+    def _certs(self, local: dict) -> tuple[list[ExCert], list[str]]:
+        """Zertifikate aus dem Computerspeicher (WinRM), Dienste dazu von Exchange.
+
+        Die Liste kommt aus Windows, weil das JSON von dort immer gleich aussieht.
+        Exchange liefert nur, für welche Dienste ein Zertifikat eingeschaltet ist.
+        """
+        certs = [c for c in (store_cert(d) for d in local.get("certs") or [] if isinstance(d, dict)) if c]
+        by_tp = {c.thumbprint: c for c in certs}
+        notes: list[str] = []
+        objects = self.ex.call("Get-ExchangeCertificate", Server=self.server)
+        unreadable = []
+        for obj in objects:
+            ex = parse_cert(obj)
+            if ex is None:
+                unreadable.append(obj)
+            elif ex.thumbprint in by_tp:
+                by_tp[ex.thumbprint].services = ex.services
+            else:
+                certs.append(ex)
+                by_tp[ex.thumbprint] = ex
+        if unreadable:
+            notes.append(f"{len(unreadable)} Antwort(en) von Get-ExchangeCertificate nicht lesbar, Dienste fehlen "
+                         f"({describe_object(unreadable[0])}).")
+        if certs and not objects:
+            notes.append("Get-ExchangeCertificate liefert keine Zertifikate. Rechte prüfen (Rollengruppe "
+                         "„Server Management“).")
+        return certs, notes
 
     def info(self) -> dict:
         local = self._script(STATE_SCRIPT)

@@ -210,6 +210,7 @@ class Module(TargetModule):
         details.append(f"{len(state.certs)} Zertifikat(e) auf dem Server:")
         for cert in state.certs:
             details.append(f"{cert.label}, gültig bis {cert.not_after}: {self._services(cert)}")
+        details.extend(f"Hinweis: {note}" for note in state.notes)
         return Result(True, "Verbindung erfolgreich.", details)
 
     # --- Verteilung ---

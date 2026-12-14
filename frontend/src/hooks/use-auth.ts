@@ -45,6 +45,12 @@ export function useSecondFactor() {
   })
 }
 
+/** Ist der angemeldete Benutzer Administrator? */
+export function useIsAdmin() {
+  const { data: me } = useMe()
+  return me?.role === "admin"
+}
+
 /** Darf der angemeldete Benutzer etwas ändern? (Rolle „Nur lesen“ nicht) */
 export function useCanEdit() {
   const { data: me } = useMe()

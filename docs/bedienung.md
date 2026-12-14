@@ -354,27 +354,28 @@ Benutzername, Anzeigename, E-Mail-Adresse, Rolle und ein erstes Passwort.
 
 | Rolle | Darf |
 |---|---|
-| Administrator | alles, auch Benutzer verwalten und Einstellungen ändern |
-| Bediener | Zertifikate, Ziele, DNS-Zugänge und Zuweisungen anlegen, ändern, verteilen; Zertifikate mit Schlüssel herunterladen |
+| Administrator | alles, auch Benutzer verwalten, Einstellungen ändern, eigene Befehle für Zielserver setzen und Zertifikate mit Schlüssel herunterladen |
+| Bediener | Zertifikate, Ziele, DNS-Zugänge und Zuweisungen anlegen, ändern, verteilen; keine eigenen Befehle für Zielserver, kein Herunterladen privater Schlüssel |
 | Nur lesen | alles ansehen, nichts ändern; kein Herunterladen privater Schlüssel |
 
-**Reichweite der Rolle „Bediener“.** Bediener ist eine Rolle für
-Infrastruktur-Verantwortliche, keine eingeschränkte Hilfsrolle. Wer Bediener
-ist, kann:
+**Grenzen der Rolle „Bediener“.** Nur Administratoren dürfen:
 
-- private Schlüssel aller Zertifikate herunterladen,
-- Ziele umkonfigurieren, also auch Adresse und Pfade eines Ziels ändern
-  und Zertifikate samt Schlüssel dorthin verteilen,
-- bei SSH-Zielen eigene Befehle eintragen (Prüf- und Neuladebefehl beim
-  Linux-Server). Sie laufen mit dem gemeinsamen SSH-Schlüssel von CertPilot
-  als der Benutzer, mit dem CertPilot sich anmeldet; mit sudo nur, soweit die
-  sudo-Regel auf dem Server den Befehl erlaubt. Meldet sich CertPilot als
-  root an, laufen sie als root. Der SSH-Schlüssel gilt für alle SSH-Ziele.
+- **eigene Befehle für Zielserver** setzen oder ändern: Prüf- und
+  Neuladebefehl beim Linux-Server, Test- und Neuladebefehl bei nginx und
+  Apache. Solche Befehle laufen mit dem gemeinsamen SSH-Schlüssel von
+  CertPilot auf dem Zielserver. Bediener können Ziele und Zuweisungen weiter
+  anlegen und bearbeiten. Neue Ziele bekommen dann die Standardbefehle, neue
+  Zuweisungen keine Befehle. Bei bestehenden bleiben die Befehle, wie ein
+  Administrator sie gesetzt hat. Das Feld ist für Bediener gesperrt, und der
+  Server lehnt Änderungen daran ab.
+- **Zertifikate mit privatem Schlüssel herunterladen.**
 
-Den privaten SSH-Schlüssel selbst, Benutzer, Einstellungen und Sicherungen
-sieht und ändert nur ein Administrator. Bediener deshalb nur Personen geben,
-denen man auch die Zielserver anvertraut. Auf den Zielservern begrenzen ein
-eigener Benutzer ohne root und eine enge sudo-Regel (wie vom
+Was bleibt: Bediener können Adresse, Benutzer und Pfade eines Ziels ändern
+und Zertifikate samt Schlüssel dorthin verteilen. Jede Änderung an einem
+Ziel und jede Verteilung steht mit Benutzername im Protokoll. Bediener deshalb nur Personen geben, denen man auch die Zielserver
+anvertraut. Den privaten SSH-Schlüssel selbst, Benutzer, Einstellungen und
+Sicherungen sieht und ändert nur ein Administrator. Auf den Zielservern
+begrenzen ein eigener Benutzer ohne root und eine enge sudo-Regel (wie vom
 Einrichtungsskript erzeugt) die Reichweite.
 
 Weitere Aktionen je Benutzer: bearbeiten (Rolle, Profil, **deaktivieren**),

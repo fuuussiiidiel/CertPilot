@@ -39,6 +39,7 @@ def field(
     widget: str | None = None,
     placeholder: str | None = None,
     choices: dict[str, str] | None = None,
+    admin_only: bool = False,
     **kwargs: Any,
 ) -> Any:
     """Beschreibt ein Konfigurationsfeld.
@@ -51,6 +52,8 @@ def field(
     widget      "textarea" für mehrzeilige Eingaben
     placeholder Beispieltext im leeren Feld
     choices     Beschriftungen für Auswahllisten {Wert: Anzeigetext}
+    admin_only  nur Administratoren dürfen den Wert setzen oder ändern (z. B. eigene
+                Befehle, die auf dem Zielserver laufen)
     kwargs      weitere Pydantic-Prüfungen, z. B. ge=1, le=65535, min_length=1
     """
     extra: dict[str, Any] = {}
@@ -62,6 +65,8 @@ def field(
         extra["placeholder"] = placeholder
     if choices:
         extra["choices"] = choices
+    if admin_only:
+        extra["admin_only"] = True
     return Field(default, title=label, description=help, json_schema_extra=extra or None, **kwargs)
 
 
@@ -73,3 +78,8 @@ def field_extra(model: type[BaseModel], name: str) -> dict[str, Any]:
 def secret_field_names(model: type[BaseModel]) -> set[str]:
     """Namen aller Felder, die als Geheimnis markiert sind."""
     return {name for name in model.model_fields if field_extra(model, name).get("secret")}
+
+
+def admin_only_field_names(model: type[BaseModel]) -> set[str]:
+    """Namen aller Felder, die nur Administratoren ändern dürfen."""
+    return {name for name in model.model_fields if field_extra(model, name).get("admin_only")}

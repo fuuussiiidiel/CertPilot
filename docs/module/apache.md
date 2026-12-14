@@ -52,4 +52,6 @@ grep -rhiE '^\s*SSLCertificate(Key|Chain)?File' /etc/apache2/ | sort -u
 | Befehl: Konfiguration testen | Standard `apache2ctl configtest` |
 | Befehl: Apache neu laden | Standard `systemctl reload apache2`. „reload“ beendet keine laufenden Verbindungen. |
 
+Die beiden Befehle setzt und ändert nur ein Administrator. Bediener können das Ziel sonst bearbeiten, die Befehle bleiben dabei, wie sie sind.
+
 Die Felder einer Zuweisung: siehe [Linux-Server](linux-ssh.md#konfigurationsfelder).

@@ -69,6 +69,8 @@ export interface FieldSpec {
   secret: boolean
   has_stored_secret: boolean
   placeholder: string
+  /** Nur Administratoren dürfen den Wert ändern (eigene Befehle auf Zielservern). */
+  admin_only: boolean
   options: { value: string; label: string }[]
 }
 

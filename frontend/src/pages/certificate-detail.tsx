@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useIsAdmin } from "@/hooks/use-auth"
 import { api } from "@/lib/api"
 import { formatDate, formatDateTime } from "@/lib/format"
 import type { CertificateDetail, ModulesResponse, RemovalReport } from "@/lib/types"
@@ -258,6 +259,7 @@ export function CertificateDetailPage() {
 }
 
 function DownloadCard({ certId, versionId }: { certId: number; versionId: number }) {
+  const isAdmin = useIsAdmin()
   const modules = useQuery({ queryKey: ["modules"], queryFn: () => api.get<ModulesResponse>("/modules") })
   const [format, setFormat] = useState("pem_fullchain")
   const [password, setPassword] = useState("")
@@ -271,6 +273,8 @@ function DownloadCard({ certId, versionId }: { certId: number; versionId: number
     event.preventDefault()
     download.mutate()
   }
+  // Private Schlüssel lädt nur ein Administrator herunter (der Server prüft das auch).
+  if (!isAdmin) return null
 
   return (
     <Card>

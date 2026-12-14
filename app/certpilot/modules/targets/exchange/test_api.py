@@ -225,6 +225,55 @@ def test_exchange_cmdlets_nur_am_exchange_endpunkt():
     assert ("Get-ExchangeCertificate", {"Server": "EXCHANGE", "Thumbprint": "AB"}) in ex.calls
 
 
+STORE = ('{"computer":"EXCHANGE","iis":"AB","user":"x","certs":['
+         '{"thumbprint":"ab","name":"CertPilot neu","subject":"CN=*.example.org","not_after":"2027-03-01",'
+         '"self_signed":false},'
+         '{"thumbprint":"CD","name":"","subject":"CN=EXCHANGE","not_after":"2030-01-01","self_signed":true}]}')
+
+
+class StoreWin(FakeWin):
+    def run(self, script):
+        self.scripts.append(script)
+        return STORE
+
+
+class TextOnly:
+    """Objekt ohne lesbare Eigenschaften, nur mit Textform (X509Certificate2.ToString)."""
+
+    types = ["Deserialized.Microsoft.Exchange.Management.SystemConfigurationTasks.ExchangeCertificate"]
+    adapted_properties: dict = {}
+    extended_properties: dict = {}
+
+    def __init__(self, text):
+        self.to_string = text
+
+
+def test_zertifikate_aus_dem_speicher_dienste_von_exchange():
+    class Ex(FakeEx):
+        def call(self, cmdlet, **params):
+            if cmdlet == "Get-ExchangeCertificate":
+                return [PsObject(thumbprint="AB", services=Enum("IIS, SMTP")),  # Groß/Klein egal
+                        TextOnly("[Subject]\n  CN=EXCHANGE\n\n[Thumbprint]\n  cd" + "0" * 38 + "\n"),
+                        TextOnly("kaputt")]
+            return super().call(cmdlet, **params)
+
+    state = ExchangeApi(StoreWin(), Ex()).state()
+    new, own = state.cert("AB"), state.cert("CD")
+    assert new.name == "CertPilot neu" and new.services == ["IIS", "SMTP"] and new.not_after == "2027-03-01"
+    assert own.self_signed and own.services == []
+    assert [c.thumbprint for c in state.certs] == ["AB", "CD", "CD" + "0" * 38]
+    assert len(state.notes) == 1 and "1 Antwort(en)" in state.notes[0] and "ExchangeCertificate" in state.notes[0]
+
+
+def test_exchange_liefert_nichts():
+    class Ex(FakeEx):
+        def call(self, cmdlet, **params):
+            return [] if cmdlet == "Get-ExchangeCertificate" else super().call(cmdlet, **params)
+
+    state = ExchangeApi(StoreWin(), Ex()).state()
+    assert len(state.certs) == 2 and "Server Management" in state.notes[0]
+
+
 def test_exchange_endpunkt_konfiguration(tmp_path):
     from certpilot.modules.base import ModuleContext
     from certpilot.modules.targets.exchange.module import Module

@@ -17,10 +17,10 @@ class Assignment(SshAssignment):
         "Prüfbefehl", "Optional. Läuft nach dem Schreiben und auch im Trockenlauf, darf also nichts "
         "verändern, z. B. „postfix check“. Schlägt er fehl, wird der alte Stand wiederhergestellt. "
         "„sudo -n“ setzt CertPilot selbst davor, wenn beim Ziel „Befehle mit sudo ausführen“ an ist.",
-        default="")
+        default="", admin_only=True)
     reload_command: str = field(
         "Befehl nach dem Verteilen", "Optional, z. B. „systemctl reload postfix“. Läuft nach dem "
-        "Prüfbefehl, nicht im Trockenlauf. sudo wie beim Prüfbefehl.", default="")
+        "Prüfbefehl, nicht im Trockenlauf. sudo wie beim Prüfbefehl.", default="", admin_only=True)
 
 
 class Module(SshTargetBase):
