@@ -258,14 +258,43 @@ RDP-Anmeldung stehen als Ereignis 4625.
 
 | Feld | Bedeutung |
 |---|---|
-| Dienst IIS | HTTPS-Bindung der „Default Web Site“ (Port 443). Die „Exchange Back End“-Seite behält ihr selbstsigniertes Zertifikat. |
+| Dienst IIS | HTTPS-Bindung der „Default Web Site“ (Port 443). Die Site „Exchange Back End“ stellt Exchange dabei nie um, dafür gibt es den eigenen Schalter. |
 | Dienst SMTP | Das Zertifikat wird Standardzertifikat für SMTP (STARTTLS). |
 | Dienst IMAP / POP | Nur wenn genutzt. CertPilot setzt den Zertifikatsnamen und startet die IMAP- bzw. POP3-Dienste neu. |
+| Exchange Back End (Port 444) | HTTPS-Bindung der IIS-Site „Exchange Back End“ umstellen. Standard aus. Siehe [Exchange Back End](#exchange-back-end-port-444). |
 | IMAP/POP: Zertifikatsname | Name, unter dem IMAP/POP erreichbar sind und den das Zertifikat abdeckt, z. B. `mail.example.org`. Leer: der erste Name ohne Platzhalter. |
-| Alte CertPilot-Zertifikate löschen | Entfernt ältere, von CertPilot importierte Zertifikate, die weder an IIS hängen noch SMTP-Standard sind. Das direkt vorherige Zertifikat bleibt für den Rücksprung. Fremde Zertifikate rührt CertPilot nie an. |
+| Alte CertPilot-Zertifikate löschen | Entfernt ältere, von CertPilot importierte Zertifikate, die weder an IIS oder Exchange Back End hängen noch SMTP-Standard sind. Das direkt vorherige Zertifikat bleibt für den Rücksprung. Fremde Zertifikate rührt CertPilot nie an. |
 | Per TLS prüfen | Nach dem Verteilen HTTPS des Exchange-Servers abfragen. Adresse, Port (443) und Servername (SNI) einstellbar. |
 | SMTP per STARTTLS prüfen | Zusätzlich Port 25 prüfen (siehe unten). |
 | Reverse-Proxy vergleichen | Siehe nächster Abschnitt. |
+
+## Exchange Back End (Port 444)
+
+Exchange hat im IIS zwei Sites: „Default Web Site“ (Port 443, für die
+Clients) und „Exchange Back End“ (Port 444). Der Frontend-Teil von Exchange
+leitet jede Anfrage intern an Port 444 weiter. Ab Werk hängt dort das
+selbstsignierte Zertifikat „Microsoft Exchange“, und so empfiehlt es
+Microsoft. `Enable-ExchangeCertificate -Services IIS` ändert nur die
+„Default Web Site“, die Bindung auf Port 444 fasst Exchange nie an.
+
+Wurde auf Port 444 früher von Hand ein eigenes Zertifikat gebunden (etwa der
+Wildcard), muss es dort beim Tausch ebenfalls ersetzt werden. Sonst läuft
+das alte Zertifikat irgendwann ab oder wird gelöscht, und Outlook im Web,
+ActiveSync und EWS fallen aus. Dafür in der Zuweisung **Exchange Back End
+(Port 444)** einschalten. CertPilot dann:
+
+- liest beim Stand die Bindung auf Port 444 mit (steht beim Verbindungstest
+  als „Exchange Back End (444)“),
+- bindet das neue Zertifikat über WinRM an Port 444 (`IIS:\SslBindings`,
+  also direkt in http.sys; klappt das nicht, kommt das alte zurück),
+- prüft danach die Bindung und schaltet beim Rücksprung auf das vorherige
+  Zertifikat zurück.
+
+Ein Zertifikat, das an Port 444 hängt, löscht CertPilot beim Aufräumen nie,
+auch wenn der Schalter aus ist.
+
+Welches Zertifikat gerade gebunden ist, zeigt **Verbindung testen** oder im
+IIS-Manager: Sites → Exchange Back End → Bindungen → https (Port 444).
 
 ## Reverse-Proxy davor
 
@@ -304,8 +333,8 @@ einschalten.
 
 1. Beide Sitzungen öffnen (WinRM und Exchange-PowerShell). Stand lesen:
    Zertifikate im Computerspeicher (über WinRM) mit den Diensten laut
-   Exchange, HTTPS-Bindung der Default Web Site, SMTP-Standardzertifikat,
-   IMAP/POP-Namen.
+   Exchange, HTTPS-Bindungen von Default Web Site und Exchange Back End,
+   SMTP-Standardzertifikat, IMAP/POP-Namen.
 2. Ist das Zertifikat noch nicht da (gleicher Thumbprint): als PFX mit
    zufälligem Einmalpasswort in den Computerspeicher importieren. Der
    Anzeigename ist „CertPilot <Name> bis <Datum>“. Die Zwischenzertifikate
@@ -314,9 +343,10 @@ einschalten.
 3. `Enable-ExchangeCertificate` für die gewählten Dienste.
 4. IMAP/POP: `Set-ImapSettings`/`Set-PopSettings -X509CertificateName`,
    Dienste neu starten.
-5. Kontrolle: Bindung und SMTP-Standard zeigen auf das neue Zertifikat.
-6. Ältere CertPilot-Zertifikate löschen.
-7. Prüfung per TLS, auf Wunsch per STARTTLS und am Reverse-Proxy.
+5. Auf Wunsch: Bindung von „Exchange Back End“ (Port 444) umstellen.
+6. Kontrolle: Bindungen und SMTP-Standard zeigen auf das neue Zertifikat.
+7. Ältere CertPilot-Zertifikate löschen.
+8. Prüfung per TLS, auf Wunsch per STARTTLS und am Reverse-Proxy.
 
 Geht etwas schief, schaltet der **Rücksprung** die vorherigen Zertifikate
 wieder für IIS und SMTP ein, setzt die IMAP/POP-Namen zurück und löscht das
@@ -340,6 +370,9 @@ würde. Er ändert nichts.
 | Exchange-Endpunkt /PowerShell (Port 80): Keine Antwort … | Port 80 vom Docker-Host zum Exchange-Server freigeben (direkt, nicht über den Reverse-Proxy). |
 | Exchange-Endpunkt /PowerShell (Port 80): … Zugriff verweigert | Konto fehlt in „Server Management“ oder `RemotePowerShellEnabled` ist aus. |
 | Hinweis: … Antwort(en) von Get-ExchangeCertificate nicht lesbar | Die Zertifikate stehen trotzdem in der Liste (aus dem Computerspeicher), nur die Dienste fehlen. Die Verteilung prüft IIS und SMTP selbst und funktioniert. Den Hinweis bitte als Fehler melden (ohne Servernamen). |
+| Hinweis: Die Dienste je Zertifikat sind von Exchange nicht lesbar | Liste und Verteilung funktionieren, nur die Spalte der Dienste bleibt leer. Den Hinweis bitte als Fehler melden (ohne Servernamen). |
+| Exchange Back End (444): keine HTTPS-Bindung gefunden | Die Site heißt anders oder hat keine Bindung auf Port 444. Im IIS-Manager prüfen. |
+| Die Bindung von „Exchange Back End“ nutzt SNI | Den Haken „SNI erforderlich“ an der Bindung auf Port 444 entfernen (Exchange braucht dort kein SNI). |
 | Hinweis: Get-ExchangeCertificate liefert keine Zertifikate | Dem Konto fehlt die Rolle „Exchange Server Certificates“ (in „Server Management“ enthalten). |
 | IIS nutzt noch … | Bindung der Default Web Site von Hand prüfen: IIS-Manager → Default Web Site → Bindungen → https. |
 | Reverse-Proxy passt nicht zum Exchange-Server | Zuweisung am Proxy verteilen und prüfen. |

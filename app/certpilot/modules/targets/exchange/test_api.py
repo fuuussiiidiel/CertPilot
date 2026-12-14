@@ -8,7 +8,7 @@ import pytest
 from certpilot.modules.common import winrm
 from certpilot.modules.common.winrm import WinRm, WinRmError, explain, krb5_conf, principal, ps_quote, realm_for
 from certpilot.modules.common.winrm import SWITCH
-from certpilot.modules.targets.exchange.api import ExchangeApi, parse_cert, parse_output
+from certpilot.modules.targets.exchange.api import ExchangeApi, parse_cert, parse_output, parse_services
 
 
 def test_ps_quote_wertet_nichts_aus():
@@ -272,6 +272,27 @@ def test_exchange_liefert_nichts():
 
     state = ExchangeApi(StoreWin(), Ex()).state()
     assert len(state.certs) == 2 and "Server Management" in state.notes[0]
+
+
+def test_dienste_als_text_oder_zahl():
+    class Generic:  # pypsrp: Enum ohne Textform, Zahl in property_sets
+        to_string = None
+        property_sets = [24]
+
+    assert parse_services("IMAP, POP, IIS, SMTP") == ["IMAP", "POP", "IIS", "SMTP"]
+    assert parse_services(Enum("IIS, SMTP")) == ["IIS", "SMTP"]
+    assert parse_services(24) == ["IIS", "SMTP"] and parse_services("3") == ["IMAP", "POP"]
+    assert parse_services(Generic()) == ["IIS", "SMTP"]
+    assert parse_services(0) == [] and parse_services("None") == [] and parse_services(None) == []
+
+
+def test_back_end_skript():
+    win = FakeWin()
+    win.run = lambda script: (win.scripts.append(script), '{"backend":"ab"}')[1]
+    assert ExchangeApi(win, FakeEx()).set_backend("ab") == "AB"
+    script = win.scripts[-1]
+    assert "$tp = 'AB'" in script and "IIS:\\SslBindings\\$ip!444" in script
+    assert "'Exchange Back End'" in script and "Remove-Item $path" in script
 
 
 def test_exchange_endpunkt_konfiguration(tmp_path):

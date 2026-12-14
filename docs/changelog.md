@@ -3,6 +3,15 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.24.0] – 2026-12-14
+
+### Neu
+- **Exchange: Schalter „Exchange Back End (Port 444)“** in der Zuweisung. Stellt auch die HTTPS-Bindung der IIS-Site „Exchange Back End“ auf das neue Zertifikat um (Exchange selbst tut das nie). Für Server, bei denen dort früher von Hand ein eigenes Zertifikat gebunden wurde. Mit Prüfung und Rücksprung. Standard aus.
+- Exchange: Der Verbindungstest zeigt, welches Zertifikat an „Exchange Back End“ hängt. Ein dort gebundenes Zertifikat löscht CertPilot beim Aufräumen nie.
+
+### Behoben
+- **Exchange: „keine Dienste“ bei allen Zertifikaten.** Exchange liefert die Dienste je nach Weg als Text oder als Zahl (Flags). Beides wird jetzt gelesen. Bleibt es unlesbar, zeigt der Verbindungstest einen Hinweis.
+
 ## [0.23.0] – 2026-12-14
 
 ### Sicherheit

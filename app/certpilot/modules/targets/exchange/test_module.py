@@ -33,6 +33,7 @@ class FakeExchange:
                              ["SMTP"], "2026-01-01"),
         }
         self.iis, self.smtp, self.imap, self.pop = OLD, OLD, "", ""
+        self.backend = OLD
         self.log: list[str] = []
         self.fail_enable = False
         self.imported: list[tuple[bytes, str, str]] = []
@@ -41,7 +42,7 @@ class FakeExchange:
         self.log.append("state")
         return ExState(self.iis, self.smtp, self.imap, self.pop,
                        [ExCert(c.thumbprint, c.name, c.subject, list(c.services), c.not_after, c.self_signed)
-                        for c in self.certs.values()])
+                        for c in self.certs.values()], backend=self.backend)
 
     def info(self) -> dict:
         return {"fqdn": "exchange.ad.example.org", "version": "Version 15.2", "user": "AD\\certpilot",
@@ -76,6 +77,12 @@ class FakeExchange:
     def set_mail_name(self, protocol: str, name: str) -> None:
         self.log.append(f"{protocol} {name}")
         setattr(self, protocol, name)
+
+    def set_backend(self, tp: str) -> str:
+        assert tp in self.certs
+        self.log.append(f"backend {tp[:4]}")
+        self.backend = tp
+        return tp
 
     def remove(self, tp: str) -> None:
         self.log.append(f"remove {tp[:4]}")
@@ -138,6 +145,7 @@ def test_zuweisung_pruefen(module):
     assert module.validate_assignment(assignment()) == []
     none = assignment(service_iis=False, service_smtp=False)
     assert any("Dienst" in e for e in module.validate_assignment(none))
+    assert module.validate_assignment(assignment(service_iis=False, service_smtp=False, service_backend=True)) == []
     assert any("Reverse-Proxy" in e for e in module.validate_assignment(assignment(proxy_check=True)))
 
 
@@ -146,6 +154,7 @@ def test_verbindungstest(module):
     assert result.ok
     text = "\n".join(result.details)
     assert "Kerberos" in text and "Wildcard alt" in text and "IIS (Default Web Site, 443)" in text
+    assert "Exchange Back End (444): „Wildcard alt“" in text
 
 
 def test_trockenlauf_aendert_nichts(module, fake, bundle):
@@ -269,3 +278,37 @@ def test_verbindungsfehler(module, monkeypatch, bundle):
     assert "Passwort falsch" in module.test_connection().message
     assert not module.deploy(bundle, assignment()).ok
     assert not module.verify(bundle, assignment()).ok
+
+
+def test_back_end_standardmaessig_unveraendert(module, fake, bundle):
+    assert module.deploy(bundle, assignment()).ok
+    assert fake.backend == OLD and not any(entry.startswith("backend") for entry in fake.log)
+    # Das Zertifikat am Back End wird beim Aufräumen nie gelöscht, auch wenn es von CertPilot ist.
+    tp = thumbprint(bundle)
+    fake.backend = tp
+    module.cleanup(bundle, assignment())
+    assert tp in fake.certs
+
+
+def test_back_end_umstellen_und_zurueck(module, fake, bundle):
+    tp = thumbprint(bundle)
+    result = module.deploy(bundle, assignment(service_backend=True))
+    assert result.ok, result.message
+    assert fake.iis == fake.smtp == fake.backend == tp
+    assert result.backup["backend"] == OLD
+    assert any("Back End (Port 444) auf das neue" in s for s in result.details)
+    assert module.verify(bundle, assignment(service_backend=True)).ok
+    back = module.rollback(result.backup, assignment(service_backend=True))
+    assert back.ok, back.message
+    assert fake.iis == fake.smtp == fake.backend == OLD
+    assert tp not in fake.certs
+
+
+def test_nur_back_end(module, fake, bundle):
+    tp = thumbprint(bundle)
+    result = module.deploy(bundle, assignment(service_iis=False, service_smtp=False, service_backend=True))
+    assert result.ok, result.message
+    assert fake.backend == tp and fake.iis == OLD and not any(e.startswith("enable") for e in fake.log)
+    fake.backend = OLD
+    check = module.verify(bundle, assignment(service_iis=False, service_smtp=False, service_backend=True))
+    assert not check.ok and "Back End" in check.message

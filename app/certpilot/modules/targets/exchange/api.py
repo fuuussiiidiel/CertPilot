@@ -39,14 +39,43 @@ STATE_SCRIPT = r"""
        Where-Object { $_.bindingInformation -like '*:443:*' } | Select-Object -First 1
   $iis = ''
   if ($b) { $iis = [string]$b.certificateHash }
+  $bb = Get-WebBinding -Name 'Exchange Back End' -Protocol https -ErrorAction SilentlyContinue |
+        Where-Object { $_.bindingInformation -like '*:444:*' } | Select-Object -First 1
+  $backend = ''
+  if ($bb) { $backend = [string]$bb.certificateHash }
   $certs = @(Get-ChildItem Cert:\LocalMachine\My | ForEach-Object {
     @{ thumbprint = $_.Thumbprint.ToUpper(); name = [string]$_.FriendlyName; subject = [string]$_.Subject;
        not_after = $_.NotAfter.ToString('yyyy-MM-dd'); self_signed = ($_.Subject -eq $_.Issuer) } })
-  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper(); certs = $certs;
+  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper(); backend = $backend.ToUpper(); certs = $certs;
             user = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 """
 
 SERVICE_NAMES = {"iis": "IIS", "smtp": "SMTP", "imap": "IMAP", "pop": "POP"}
+# Microsoft.Exchange.Data.AllowedServices (Flags), falls Exchange die Dienste als Zahl liefert
+ALLOWED_SERVICES = {1: "IMAP", 2: "POP", 4: "UM", 8: "IIS", 16: "SMTP", 32: "Federation", 64: "UMCallRouter"}
+BACKEND_SITE = "Exchange Back End"
+
+BACKEND_SCRIPT = r"""
+  Import-Module WebAdministration
+  $b = Get-WebBinding -Name 'Exchange Back End' -Protocol https |
+       Where-Object { $_.bindingInformation -like '*:444:*' } | Select-Object -First 1
+  if (-not $b) { throw 'Die Site „Exchange Back End“ hat keine HTTPS-Bindung auf Port 444.' }
+  if ([int]$b.sslFlags -band 1) {
+    throw 'Die Bindung von „Exchange Back End“ nutzt SNI, das stellt CertPilot nicht um.'
+  }
+  $ip = ($b.bindingInformation -split ':')[0]
+  if (-not $ip -or $ip -eq '*') { $ip = '0.0.0.0' }
+  $path = "IIS:\SslBindings\$ip!444"
+  $cert = Get-Item "Cert:\LocalMachine\My\$tp"
+  $old = ''
+  if (Test-Path $path) { $old = [string](Get-Item $path).Thumbprint; Remove-Item $path }
+  try { $cert | New-Item $path | Out-Null }
+  catch {
+    if ($old) { Get-Item "Cert:\LocalMachine\My\$old" | New-Item $path | Out-Null }
+    throw
+  }
+  Out-CP @{ backend = ([string](Get-Item $path).Thumbprint).ToUpper() }
+"""
 RESTART = {"imap": "MSExchangeIMAP4, MSExchangeIMAP4BE", "pop": "MSExchangePOP3, MSExchangePOP3BE"}
 
 
@@ -76,13 +105,34 @@ class ExState:
     pop: str = ""
     certs: list[ExCert] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # Hinweise, z. B. wenn Exchange-Antworten nicht lesbar sind
+    backend: str = ""  # Thumbprint der HTTPS-Bindung von „Exchange Back End“ (Port 444)
 
     def cert(self, thumbprint: str) -> ExCert | None:
         return next((c for c in self.certs if c.thumbprint == thumbprint.upper()), None)
 
 
 def parse_services(value) -> list[str]:
-    return [part.strip() for part in str(value or "").split(",") if part.strip() and part.strip() != "None"]
+    """Dienste eines Exchange-Zertifikats: als Text („IIS, SMTP“) oder als Zahl (Flags)."""
+    if value is None:
+        return []
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        return [name for bit, name in ALLOWED_SERVICES.items() if value & bit]
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return parse_services(int(text))
+        return [part.strip() for part in text.split(",") if part.strip() and part.strip() != "None"]
+    # pypsrp: Enum als Objekt mit Textform (to_string) und/oder Zahl (property_sets/value)
+    text = getattr(value, "to_string", None)
+    if isinstance(text, str) and text.strip():
+        return parse_services(text)
+    for number in [getattr(value, "value", None), *(getattr(value, "property_sets", None) or [])]:
+        if isinstance(number, int) and not isinstance(number, bool):
+            return parse_services(number)
+    text = str(value)
+    return [] if text.startswith("<") or text == "None" else parse_services(text)
 
 
 def _text(value) -> str:
@@ -180,7 +230,7 @@ class ExchangeApi:
         return ExState(_text(local.get("iis")).upper(),
                        _text(prop(transport, "InternalTransportCertificateThumbprint")).upper(),
                        _text(prop(imap, "X509CertificateName")), _text(prop(pop, "X509CertificateName")), certs,
-                       notes)
+                       notes, _text(local.get("backend")).upper())
 
     def _certs(self, local: dict) -> tuple[list[ExCert], list[str]]:
         """Zertifikate aus dem Computerspeicher (WinRM), Dienste dazu von Exchange.
@@ -193,11 +243,16 @@ class ExchangeApi:
         notes: list[str] = []
         objects = self.ex.call("Get-ExchangeCertificate", Server=self.server)
         unreadable = []
+        odd_services = None
         for obj in objects:
             ex = parse_cert(obj)
             if ex is None:
                 unreadable.append(obj)
-            elif ex.thumbprint in by_tp:
+                continue
+            raw = prop(obj, "Services")
+            if not ex.services and raw is not None and str(raw).strip() not in ("", "None", "0"):
+                odd_services = raw
+            if ex.thumbprint in by_tp:
                 by_tp[ex.thumbprint].services = ex.services
             else:
                 certs.append(ex)
@@ -205,6 +260,11 @@ class ExchangeApi:
         if unreadable:
             notes.append(f"{len(unreadable)} Antwort(en) von Get-ExchangeCertificate nicht lesbar, Dienste fehlen "
                          f"({describe_object(unreadable[0])}).")
+        if odd_services is not None:
+            notes.append("Die Dienste je Zertifikat sind von Exchange nicht lesbar (Wert: "
+                         f"{type(odd_services).__name__}, {str(odd_services)[:40]!r}; "
+                         f"{describe_object(odd_services)}). Die Bindungen von IIS und SMTP prüft CertPilot "
+                         "trotzdem.")
         if certs and not objects:
             notes.append("Get-ExchangeCertificate liefert keine Zertifikate. Rechte prüfen (Rollengruppe "
                          "„Server Management“).")
@@ -257,6 +317,11 @@ class ExchangeApi:
     Restart-Service -Force
   Out-CP @{{ ok = $true }}
 """)
+
+    def set_backend(self, thumbprint: str) -> str:
+        """HTTPS-Bindung der Site „Exchange Back End“ (Port 444) umstellen (über WinRM, http.sys)."""
+        data = self._script(f"  $tp = {ps_quote(thumbprint.upper())}\n" + BACKEND_SCRIPT)
+        return _text(data.get("backend")).upper()
 
     def remove(self, thumbprint: str) -> None:
         self.ex.call("Remove-ExchangeCertificate", Server=self.server, Thumbprint=thumbprint, Confirm=False)

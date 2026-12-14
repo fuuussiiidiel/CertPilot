@@ -76,13 +76,19 @@ class Assignment(ModuleConfig):
                                default=False)
     service_pop: bool = field("Dienst POP", "Nur wenn POP3 genutzt wird. Startet die POP3-Dienste neu.",
                               default=False)
+    service_backend: bool = field(
+        "Exchange Back End (Port 444)", "HTTPS-Bindung der IIS-Site „Exchange Back End“, über die der "
+        "Exchange-Frontend intern weiterleitet. Exchange stellt sie nie selbst um. Standard dort ist das "
+        "selbstsignierte Zertifikat „Microsoft Exchange“. Nur einschalten, wenn dort ein eigenes Zertifikat "
+        "gebunden ist, das ersetzt werden soll.", default=False)
     mail_name: str = field(
         "IMAP/POP: Zertifikatsname", "Name, den das Zertifikat abdeckt und unter dem IMAP/POP erreichbar sind "
         "(X509CertificateName). Leer: der erste Name des Zertifikats ohne Platzhalter.", default="",
         placeholder="mail.example.org")
     remove_old: bool = field("Alte CertPilot-Zertifikate löschen",
-                             "Ältere, von CertPilot importierte Zertifikate entfernen, die nicht mehr an IIS oder SMTP hängen. Das direkt "
-                             "vorherige bleibt für den Rücksprung.", default=True)
+                             "Ältere, von CertPilot importierte Zertifikate entfernen, die nicht mehr an IIS, SMTP "
+                             "oder Exchange Back End hängen. Das direkt vorherige bleibt für den Rücksprung.",
+                             default=True)
     verify_tls: bool = field("Per TLS prüfen", "Nach dem Verteilen prüfen, ob der Exchange-Server das neue "
                              "Zertifikat ausliefert.", default=True)
     verify_host: str = field("Prüfen: Adresse", "Leer: der Servername.", default="")
@@ -171,8 +177,8 @@ class Module(TargetModule):
 
     def validate_assignment(self, assignment: Assignment) -> list[str]:
         errors = []
-        if not services_of(assignment):
-            errors.append("Mindestens einen Dienst wählen (IIS, SMTP, IMAP oder POP).")
+        if not services_of(assignment) and not assignment.service_backend:
+            errors.append("Mindestens einen Dienst wählen (IIS, SMTP, IMAP, POP oder Exchange Back End).")
         if assignment.proxy_check and not assignment.proxy_host.strip():
             errors.append("Für den Vergleich mit dem Reverse-Proxy dessen Adresse eintragen.")
         return errors
@@ -207,6 +213,9 @@ class Module(TargetModule):
         details.append(f"IIS (Default Web Site, 443): {iis.label if iis else state.iis or 'keine Bindung'}")
         smtp = state.cert(state.smtp)
         details.append(f"SMTP-Standardzertifikat: {smtp.label if smtp else state.smtp or 'keins'}")
+        backend = state.cert(state.backend)
+        details.append("Exchange Back End (444): "
+                       f"{backend.label if backend else state.backend or 'keine HTTPS-Bindung gefunden'}")
         details.append(f"{len(state.certs)} Zertifikat(e) auf dem Server:")
         for cert in state.certs:
             details.append(f"{cert.label}, gültig bis {cert.not_after}: {self._services(cert)}")
@@ -221,7 +230,8 @@ class Module(TargetModule):
         tp = thumbprint(bundle)
         name = friendly_name(bundle)
         services = services_of(assignment)
-        labels = ", ".join(SERVICE_NAMES[s] for s in services)
+        labels = ", ".join([*(SERVICE_NAMES[s] for s in services),
+                            *(["Exchange Back End"] if assignment.service_backend else [])])
         if isinstance(bundle.private_key(), ec.EllipticCurvePrivateKey):
             steps.append("Hinweis: Das Zertifikat hat einen EC-Schlüssel. Exchange nutzt ECC nur, wenn die "
                          "Unterstützung eingeschaltet ist. Sicherer ist ein RSA-Schlüssel (siehe Doku-Seite).")
@@ -236,6 +246,8 @@ class Module(TargetModule):
                     steps.append(f"Zertifikat ist schon vorhanden: {existing.label}" if existing else
                                  f"würde Zertifikat als „{name}“ importieren (Thumbprint {tp})")
                     steps.append(f"würde es für {labels} einschalten")
+                    if assignment.service_backend and not state.backend:
+                        steps.append("Achtung: Die Site „Exchange Back End“ hat keine HTTPS-Bindung auf Port 444.")
                     if mail_name:
                         steps.append(f"würde IMAP/POP auf „{mail_name}“ stellen und die Dienste neu starten")
                     return DeployResult(True, "Trockenlauf erfolgreich: Anmeldung per Kerberos und Zugriff auf "
@@ -246,6 +258,8 @@ class Module(TargetModule):
                     backup["imap"] = state.imap
                 if "pop" in services:
                     backup["pop"] = state.pop
+                if assignment.service_backend:
+                    backup["backend"] = state.backend
                 if existing is None:
                     password = secrets.token_urlsafe(24)
                     pfx = formats.render("pkcs12", bundle, {"password": password, "legacy": True})["certificate.pfx"]
@@ -258,8 +272,12 @@ class Module(TargetModule):
                 else:
                     steps.append(f"Zertifikat ist schon vorhanden: {existing.label}")
 
-                api.enable(tp, services)
-                steps.append(f"für {labels} eingeschaltet")
+                if services:
+                    api.enable(tp, services)
+                    steps.append(f"für {', '.join(SERVICE_NAMES[s] for s in services)} eingeschaltet")
+                if assignment.service_backend and state.backend != tp:
+                    api.set_backend(tp)
+                    steps.append("Exchange Back End (Port 444) auf das neue Zertifikat umgestellt")
                 for protocol in ("imap", "pop"):
                     if protocol in services and getattr(state, protocol) != mail_name:
                         api.set_mail_name(protocol, mail_name)
@@ -271,8 +289,11 @@ class Module(TargetModule):
                     raise WinRmError(f"Die HTTPS-Bindung der Default Web Site zeigt noch auf {after.iis or 'nichts'}.")
                 if "smtp" in services and after.smtp != tp:
                     raise WinRmError(f"Das SMTP-Standardzertifikat ist noch {after.smtp or 'leer'}.")
+                if assignment.service_backend and after.backend != tp:
+                    raise WinRmError("Die HTTPS-Bindung von „Exchange Back End“ zeigt noch auf "
+                                     f"{after.backend or 'nichts'}.")
                 if assignment.remove_old:
-                    keep = {tp, backup["iis"], backup["smtp"]}
+                    keep = {tp, backup["iis"], backup["smtp"], backup.get("backend", "")}
                     self._remove_unused(api, after, keep, steps)
         except WinRmError as exc:
             return DeployResult(False, str(exc), steps, backup)
@@ -284,6 +305,8 @@ class Module(TargetModule):
         iis, smtp = state.cert(state.iis), state.cert(state.smtp)
         steps.append(f"bisher IIS: {iis.label if iis else state.iis or 'keine Bindung'}")
         steps.append(f"bisher SMTP: {smtp.label if smtp else state.smtp or 'keins'}")
+        backend = state.cert(state.backend)
+        steps.append(f"bisher Exchange Back End: {backend.label if backend else state.backend or 'keine Bindung'}")
 
     def _remove_unused(self, api: ExchangeApi, state: ExState, keep: set[str], steps: list[str]) -> list[str]:
         """Löscht CertPilot-Zertifikate, die weder an IIS gebunden noch SMTP-Standard noch in keep sind.
@@ -295,7 +318,7 @@ class Module(TargetModule):
         removed = []
         for cert in state.certs:
             if (cert.name.startswith(NAME_PREFIX) and cert.thumbprint not in keep
-                    and cert.thumbprint not in (state.iis, state.smtp)):
+                    and cert.thumbprint not in (state.iis, state.smtp, state.backend)):
                 try:
                     api.remove(cert.thumbprint)
                 except WinRmError as exc:
@@ -326,6 +349,10 @@ class Module(TargetModule):
             current = state.cert(state.smtp)
             return Result(False, "Prüfung fehlgeschlagen: SMTP nutzt noch "
                           f"{current.label if current else state.smtp or 'kein Zertifikat'}.")
+        if assignment.service_backend and state.backend != tp:
+            current = state.cert(state.backend)
+            return Result(False, "Prüfung fehlgeschlagen: Exchange Back End (Port 444) nutzt noch "
+                          f"{current.label if current else state.backend or 'kein Zertifikat'}.")
         details = [f"{cert.label}: {self._services(cert)}"]
         host = assignment.verify_host or self.config.address or self.config.host
         if assignment.verify_tls:
@@ -389,6 +416,13 @@ class Module(TargetModule):
                                      f"{state.cert(old).label}")
                     except WinRmError as exc:
                         errors.append(str(exc))
+                old_backend = str(backup.get("backend") or "")
+                if old_backend and old_backend != state.backend:
+                    try:
+                        api.set_backend(old_backend)
+                        steps.append(f"Exchange Back End: zurück auf {old_backend[:8]}…")
+                    except WinRmError as exc:
+                        errors.append(f"Exchange Back End: {exc}")
                 for protocol in ("imap", "pop"):
                     if protocol in backup and backup[protocol] != getattr(state, protocol):
                         try:
@@ -399,7 +433,7 @@ class Module(TargetModule):
                             errors.append(str(exc))
                 if backup.get("imported") and new:
                     after = api.state()
-                    if after.cert(new) and new not in (after.iis, after.smtp):
+                    if after.cert(new) and new not in (after.iis, after.smtp, after.backend):
                         try:
                             api.remove(new)
                             steps.append(f"neu importiertes Zertifikat ({new[:8]}…) wieder gelöscht")
@@ -424,7 +458,7 @@ class Module(TargetModule):
                 removed = self._remove_unused(api, state, set(), steps)
                 for cert in state.certs:
                     if cert.name.startswith(NAME_PREFIX) and cert.thumbprint not in removed:
-                        steps.append(f"{cert.label} bleibt (an IIS gebunden oder SMTP-Standard)")
+                        steps.append(f"{cert.label} bleibt (an IIS oder Exchange Back End gebunden oder SMTP-Standard)")
         except WinRmError as exc:
             return Result(False, f"Aufräumen fehlgeschlagen: {exc}", steps)
         if not removed:
