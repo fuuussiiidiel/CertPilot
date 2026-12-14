@@ -115,6 +115,11 @@
   [data-slot="card"] {
     min-width: 0;
   }
+  /* Grid-Kinder dürfen schmaler als ihr Inhalt werden. Ohne das schiebt ein langer, nicht
+     umbrechender Text (Auswahlbox, Fingerprint, Pfad) seine Spalte über den Rand hinaus. */
+  .grid > * {
+    min-width: 0;
+  }
 }
 
 /* Dokumentation unter „Hilfe“ (HTML aus Markdown) */

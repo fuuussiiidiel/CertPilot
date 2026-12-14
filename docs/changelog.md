@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.25.1] – 2026-12-14
+
+### Behoben
+- **Oberfläche: Kästen ragten über den Rand.** Lange Einträge in Auswahlboxen (z. B. Schlüsseltyp), der SSH-Schlüssel mit Fingerabdruck in den Einstellungen und die Liste auf „Über CertPilot“ schoben ihre Spalte bei schmaleren Fenstern über den Rand der Karte hinaus. Spalten in Rastern dürfen jetzt schmaler als ihr Inhalt werden, Auswahlboxen kürzen lange Texte mit „…“, lange Kennungen brechen um. Geprüft im Browser bei 390 bis 1440 Pixel Breite auf allen Seiten.
+
 ## [0.25.0] – 2026-12-14
 
 ### Neu

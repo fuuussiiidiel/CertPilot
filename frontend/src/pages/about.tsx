@@ -64,11 +64,11 @@ export function AboutPage() {
           <CardContent className="grid gap-x-8 gap-y-1.5 text-sm sm:grid-cols-2 lg:grid-cols-3">
             {COMPONENTS.map((c) => (
               <div key={c.name} className="flex items-baseline justify-between gap-3 border-b border-dashed py-1">
-                <span>
+                <span className="min-w-0">
                   {c.name} <span className="text-xs text-muted-foreground">· {c.part}</span>
-                  <span className="block font-mono text-[11px] text-muted-foreground">{c.version}</span>
+                  <span className="block font-mono text-[11px] break-words text-muted-foreground">{c.version}</span>
                 </span>
-                <span className="shrink-0 text-xs text-muted-foreground">{c.license}</span>
+                <span className="max-w-[45%] text-right text-xs text-muted-foreground">{c.license}</span>
               </div>
             ))}
           </CardContent>

@@ -33,7 +33,7 @@ export function SshKeyCard({ sshKey, children }: { sshKey: SshKey; children?: Re
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Fingerabdruck: <span className="font-mono">{sshKey.fingerprint}</span>
+          Fingerabdruck: <span className="font-mono break-all">{sshKey.fingerprint}</span>
         </p>
       </CardContent>
     </Card>
