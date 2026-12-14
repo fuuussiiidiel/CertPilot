@@ -127,7 +127,8 @@ def test_deploy_replaces_default_certificate(tmp_path, nas):
     result = make_module(tmp_path).deploy(bundle, assignment())
     assert result.ok, result.message
     new = nas.certs[-1]
-    assert new["desc"] == f"{DESC_PREFIX}*.example.org bis {bundle.not_after:%Y-%m-%d}"
+    assert new["desc"] == (f"{DESC_PREFIX}*.example.org bis {bundle.not_after:%Y-%m-%d} "
+                           f"({bundle.fingerprint_sha256[:8]})")
     assert new["is_default"] and services_of(nas, new["id"]) == ["DSM Desktop Service", "WebDAV"]
     assert nas.imported[0]["chain"] == bundle.chain_pem
     assert services_of(nas, "syn222") == ["FTPS"]  # fremdes Zertifikat bleibt unangetastet
@@ -164,6 +165,30 @@ def test_renewal_moves_from_previous_and_removes_older(tmp_path, nas):
     assert nas._get(first_id) is None  # älteres ohne Dienste wird gelöscht
     assert nas._get(second_id) is not None
     assert services_of(nas, nas.certs[-1]["id"]) == ["DSM Desktop Service", "WebDAV"]
+
+
+def test_same_day_reissue_is_imported_again(tmp_path, nas):
+    """Gleicher Name und gleiches Ablaufdatum, anderes Zertifikat: wird neu importiert (B7)."""
+    module = make_module(tmp_path)
+    first, second = make_test_bundle(), make_test_bundle()
+    assert f"{first.not_after:%Y-%m-%d}" == f"{second.not_after:%Y-%m-%d}"
+    assert module.deploy(first, assignment()).ok
+    first_id = nas.certs[-1]["id"]
+    assert module.deploy(second, assignment()).ok
+    second_id = nas.certs[-1]["id"]
+    assert second_id != first_id
+    assert services_of(nas, second_id) == ["DSM Desktop Service", "WebDAV"]
+    assert len([entry for entry in nas.log if entry.startswith("import")]) == 2
+
+
+def test_old_description_without_fingerprint_is_own(tmp_path, nas):
+    """Beschreibungen älterer Versionen (ohne Fingerabdruck) gelten weiter als eigene."""
+    nas.certs.append({"id": "alt333", "desc": f"{DESC_PREFIX}*.example.org bis 2020-01-01", "is_default": False,
+                      "subject": {"common_name": "*.example.org"}, "services": []})
+    module = make_module(tmp_path)
+    assert module.deploy(make_test_bundle(days=30), assignment()).ok
+    assert module.deploy(make_test_bundle(days=60), assignment()).ok
+    assert nas._get("alt333") is None  # altes eigenes Zertifikat ohne Dienste wurde aufgeräumt
 
 
 def test_service_filter_and_named_source(tmp_path, nas):

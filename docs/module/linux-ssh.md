@@ -115,7 +115,18 @@ Die TLS-Prüfung vergleicht den SHA-256-Fingerabdruck. Die Vertrauenskette prüf
 sie bewusst nicht, damit auch Testzertifikate geprüft werden können. Dienste
 mit STARTTLS (SMTP, IMAP, POP3, FTP) prüft CertPilot ebenfalls: Es verbindet
 sich erst unverschlüsselt, schaltet dann auf TLS um und liest das Zertifikat.
-Ein Postfix lässt sich so direkt auf Port 25 prüfen.
+Ein Postfix lässt sich so direkt auf Port 25 prüfen. Für die ganze
+STARTTLS-Aushandlung gibt es höchstens 30 Sekunden und 100 Antwortzeilen;
+ein Server, der zu langsam oder endlos antwortet, gilt als Fehler.
+
+Ohne TLS-Prüfung vergleicht CertPilot die Dateien auf dem Server mit dem
+verteilten Stand. PKCS#12/PFX-Dateien sehen bei jedem Erzeugen anders aus
+(zufälliges Salz); sie werden deshalb geöffnet und nach Inhalt verglichen
+(Zertifikat, Kette, Schlüssel).
+
+Bricht die Verbindung beim Prüf- oder Neuladebefehl ab, nachdem die Dateien
+schon geschrieben sind, springt CertPilot trotzdem auf die vorherigen Dateien
+zurück.
 
 ## Zuweisung oder Ziel löschen
 

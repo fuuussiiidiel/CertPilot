@@ -3,6 +3,30 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.26.0] – 2026-12-14
+
+Umsetzung des zweiten Prüfberichts des ISB.
+
+### Sicherheit
+- **Exchange: Code-Einschleusung über PowerShell-Anführungszeichen geschlossen.** PowerShell behandelt neben `'` auch die typografischen Zeichen ‘ ’ ‚ ‛ als einfache Anführungszeichen; zwei davon wurden beim Maskieren nicht verdoppelt. Ein präparierter Name eines Zertifikats hätte so Befehle auf dem Exchange-Server ausführen können. Alle fünf Zeichen werden jetzt verdoppelt; Name und Passwort beim Import gehen zusätzlich Base64-kodiert ins Skript, Fingerabdrücke werden vorher auf 40 Hex-Zeichen geprüft. Getestet auch mit echter PowerShell.
+- **Sicherung mit Prüfsumme (Format 3).** HMAC-SHA256 über den ganzen Inhalt, Schlüssel aus dem Hauptschlüssel abgeleitet. Eine veränderte Sicherung (z. B. ein eingeschmuggelter Administrator) wird vor jeder Änderung abgelehnt. Ältere Sicherungen lassen sich mit Hinweis weiter einspielen.
+- **Anmeldebremse:** je Absender-Adresse höchstens 10 Anmeldeversuche pro Minute, höchstens 4 Passwortprüfungen gleichzeitig. Darüber HTTP 429 „Zu viele Anmeldeversuche“.
+
+### Verbessert
+- **Einspielen einer Sicherung in einer einzigen Transaktion:** Löschen, Schema, Daten und Migration werden gemeinsam festgeschrieben oder gemeinsam zurückgerollt. Vorher werden alle verschlüsselten Werte probeweise entschlüsselt, und CertPilot legt automatisch eine Sicherung des aktuellen Stands an (`certpilot-vor-einspielen-…`).
+- **Sicherung liest einen konsistenten Schnappschuss** (PostgreSQL: REPEATABLE READ, nur lesend). Zwei Sicherungen in derselben Sekunde bekommen verschiedene Namen.
+- **Ziel geändert → neu verteilen:** Ändern sich Host, Port, Dienste o. Ä. eines Ziels, werden alle seine Zuweisungen beim nächsten Lauf neu verteilt. Ein neues Passwort allein löst das nicht aus.
+- **STARTTLS-Prüfung** mit Gesamtfrist von 30 Sekunden und höchstens 100 Antwortzeilen.
+- Synology: Die Beschreibung importierter Zertifikate enthält den Anfang des Fingerabdrucks, z. B. `CertPilot: *.example.org bis 2027-03-14 (A1B2C3D4)`. So wird auch ein am selben Tag neu ausgestelltes Zertifikat (z. B. anderer Schlüsseltyp) neu importiert. Ältere Beschreibungen werden weiter als eigene erkannt.
+- CI: Die Oberfläche wird bei jedem Push in fünf Fensterbreiten auf überlaufende Kästen geprüft (`frontend/scripts/ueberlauf-pruefen.cjs`); der PowerShell-Test läuft mit echtem `pwsh`.
+
+### Behoben
+- **PFX-Dateien galten bei der Prüfung immer als verändert** (Linux-Server, Apache, nginx, lokaler Export ohne TLS-Prüfung): PKCS#12 sieht bei jedem Erzeugen anders aus. Verglichen wird jetzt der Inhalt (Zertifikat, Kette, Schlüssel).
+- **Kein Rücksprung bei Verbindungsabbruch** während des Neuladebefehls (SSH-Ziele) oder bei einem Schreibfehler mittendrin (lokaler Export): Die Sicherung der alten Dateien wird jetzt auch in diesen Fällen mitgegeben, der Rücksprung greift.
+
+### Einmalig nach dem Update
+- Unter **Sicherung** eine neue Sicherung anlegen (Format 3 mit Prüfsumme).
+
 ## [0.25.1] – 2026-12-14
 
 ### Behoben

@@ -18,7 +18,6 @@ Unterklassen legen nur fest, welche Befehle laufen (commands) und welche
 Prüfungen der Verbindungstest macht (connection_checks).
 """
 
-import hashlib
 import json
 import posixpath
 import re
@@ -241,7 +240,13 @@ class SshTargetBase(TargetModule):
                 except RemoteError as exc:
                     steps.append(str(exc))
                     return DeployResult(False, str(exc), steps, backup=backup)
-                error = self._run_commands(remote, assignment, steps, backup)
+                try:
+                    error = self._run_commands(remote, assignment, steps, backup)
+                except RemoteError as exc:
+                    # z. B. Verbindung beim Neuladen abgebrochen: Dateien sind schon geschrieben,
+                    # also die Sicherung mitgeben, damit der Rücksprung es versucht.
+                    steps.append(str(exc))
+                    return DeployResult(False, str(exc), steps, backup=backup)
                 if error:
                     return DeployResult(False, error, steps, backup=backup)
         except RemoteError as exc:
@@ -335,10 +340,12 @@ class SshTargetBase(TargetModule):
     def verify(self, bundle: CertificateBundle, assignment: SshAssignment) -> Result:
         try:
             files = self.files(bundle, assignment)
+            options = {"password": assignment.pfx_password, "legacy": assignment.pfx_legacy}
             with self.connect() as remote:
                 for path, data in files.items():
                     current = remote.read_file(path)
-                    if current is None or hashlib.sha256(current[0]).digest() != hashlib.sha256(data).digest():
+                    # Inhalt vergleichen, nicht Bytes: Eine PFX-Datei sieht bei jedem Erzeugen anders aus.
+                    if current is None or not formats.same_content(assignment.format, data, current[0], options):
                         return Result(False, f"{path} auf dem Server entspricht nicht dem verteilten Stand.")
         except (RemoteError, ValueError) as exc:
             return Result(False, f"Prüfung fehlgeschlagen: {exc}")

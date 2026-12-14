@@ -34,6 +34,7 @@ Solange es noch keinen Benutzer gibt, zeigt die Anmeldeseite den passenden Befeh
 
 - Ist für das Konto die **Zwei-Faktor-Anmeldung** eingerichtet, fragt CertPilot nach dem Passwort einen Code aus der Authenticator-App ab. Ohne Handy geht einer der Wiederherstellungscodes.
 - Nach **5 Fehlversuchen** (Passwort oder Code) wird das Konto für **15 Minuten** gesperrt.
+- Unabhängig vom Konto sind je Absender-Adresse höchstens **10 Anmeldeversuche pro Minute** möglich, und höchstens 4 Passwortprüfungen laufen gleichzeitig. Darüber antwortet CertPilot mit „Zu viele Anmeldeversuche“ (HTTP 429); nach einer Minute geht es wieder. Das bremst Passwortraten über viele Benutzernamen und schützt den Server vor Überlast (die Passwortprüfung mit Argon2 braucht absichtlich viel Speicher).
 - Eine Anmeldung bleibt `CERTPILOT_SESSION_HOURS` Stunden gültig (Standard 12), danach muss man sich neu anmelden.
 - **Abmelden** (Benutzermenü unten links) beendet die Sitzung sofort.
 - Das Anmelde-Cookie wird nur über HTTPS gesendet und ist für JavaScript unsichtbar.
@@ -192,6 +193,12 @@ nginx-Server.
 verschlüsselt gespeichert und nie wieder angezeigt. Beim Bearbeiten bedeutet
 ein leeres Feld: bisherigen Wert behalten. Wer einen neuen Wert einträgt,
 ersetzt den alten.
+
+**Ziel ändern:** Ändert sich etwas außer dem Namen und den Geheimnissen (z. B.
+Host, Port, Dienste), gilt der bisher verteilte Stand nicht mehr als sicher
+vorhanden: Alle Zuweisungen dieses Ziels werden beim nächsten Lauf neu
+verteilt, auch wenn sich am Zertifikat nichts geändert hat. Ein neues Passwort
+allein löst das nicht aus.
 
 **Verbindung testen:** prüft Erreichbarkeit, Zugangsdaten und Rechte, ohne
 etwas zu verändern. Das Ergebnis erscheint oben auf der Seite und im

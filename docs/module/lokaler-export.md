@@ -46,8 +46,8 @@ Keine zusätzlichen.
 - **Verbindung testen:** prüft, ob der Ordner beschreibbar ist.
 - **Trockenlauf:** zeigt, welche Dateien geschrieben würden, und verändert nichts.
 - **Verteilen:** Vorhandene Dateien werden vorher unter `data/module/target/<id>/sicherungen/` gesichert, dann ersetzt. Geschrieben wird atomar, eine halb geschriebene Datei gibt es also nie.
-- **Prüfen:** Die Dateien müssen vorhanden sein. PEM-Dateien müssen das neue Zertifikat enthalten (Vergleich des SHA-256-Fingerprints).
-- **Rücksprung:** stellt die gesicherten Dateien wieder her und entfernt Dateien, die es vorher nicht gab.
+- **Prüfen:** Die Dateien müssen vorhanden sein. PEM-Dateien müssen das neue Zertifikat enthalten (Vergleich des SHA-256-Fingerprints). PFX-Dateien werden mit dem Passwort geöffnet und nach Inhalt verglichen (Zertifikat, Kette, Schlüssel).
+- **Rücksprung:** stellt die gesicherten Dateien wieder her und entfernt Dateien, die es vorher nicht gab. Das gilt auch, wenn das Schreiben mittendrin scheitert (z. B. Datenträger voll).
 
 ## Fehlerbehebung
 

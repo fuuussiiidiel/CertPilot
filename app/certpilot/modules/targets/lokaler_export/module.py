@@ -103,8 +103,14 @@ class Module(TargetModule):
             return DeployResult(check.ok, "Trockenlauf: " + check.message, [f"würde schreiben: {n}" for n in names])
 
         backup = backup_files(list(files), self.context.work_dir / "sicherungen")
-        for path, data in files.items():
-            write_private(path, data)
+        written = []
+        try:
+            for path, data in files.items():
+                write_private(path, data)
+                written.append(str(path))
+        except OSError as exc:
+            # z. B. Datenträger voll nach der ersten Datei: Sicherung mitgeben, damit der Rücksprung greift.
+            return DeployResult(False, f"Schreiben fehlgeschlagen: {exc}", written, backup=backup)
         return DeployResult(True, f"{len(files)} Datei(en) geschrieben.", names, backup=backup)
 
     def verify(self, bundle: CertificateBundle, assignment: Assignment) -> Result:
@@ -114,6 +120,11 @@ class Module(TargetModule):
         if missing:
             return Result(False, "Dateien fehlen.", missing)
         fingerprint = bundle.fingerprint_sha256
+        options = {"password": assignment.pfx_password, "legacy": assignment.pfx_legacy}
+        for path, data in files.items():
+            if path.suffix in (".pfx", ".p12") and not formats.same_content(assignment.format, data,
+                                                                            path.read_bytes(), options):
+                return Result(False, f"{path} enthält nicht das erwartete Zertifikat.")
         for path in files:
             if path.suffix == ".pem" and path.name.endswith(("cert.pem", "fullchain.pem", "combined.pem")):
                 from cryptography import x509

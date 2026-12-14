@@ -217,3 +217,32 @@ def test_admin_setzt_passwort_und_2fa_zurueck(api, client, db):
 def test_migration_bestehender_benutzer_ist_admin(db, user):
     stored = db.scalar(select(User))
     assert stored.role == "admin" and stored.active is True
+
+
+def test_anmeldungen_je_adresse_begrenzt(client):
+    """S2: Nach 10 Versuchen in einer Minute antwortet die Anmeldung mit 429."""
+    for _ in range(10):
+        assert login(client, password="falsch-falsch-falsch").status_code == 401
+    blocked = login(client)
+    assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) >= 1
+    assert "Zu viele Anmeldeversuche" in blocked.json()["detail"]
+
+
+def test_gleichzeitige_passwortpruefungen_begrenzt(monkeypatch):
+    import pytest
+
+    from certpilot.core import login_limit
+
+    monkeypatch.setattr(login_limit, "WAIT_FOR_SLOT", 0.05)
+    held = [login_limit.password_slot() for _ in range(login_limit.MAX_CONCURRENT)]
+    for slot in held:
+        slot.__enter__()
+    try:
+        with pytest.raises(login_limit.TooManyAttempts):
+            with login_limit.password_slot():
+                pass
+    finally:
+        for slot in held:
+            slot.__exit__(None, None, None)
+    with login_limit.password_slot():
+        pass

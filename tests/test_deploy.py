@@ -195,3 +195,27 @@ def test_ssh_schluessel(db):
 
     stored = db.get(AppSetting, ssh_keys.PRIVATE_KEY_SETTING).value
     assert stored.startswith("v1:") and "PRIVATE" not in stored
+
+
+def test_zielaenderung_verteilt_neu_passwort_allein_nicht(db):
+    """B6: Neuer Host/Port → alle Zuweisungen neu verteilen; nur ein neues Passwort → nicht."""
+    cls = get_registry().get(ModuleKind.TARGET, "synology")
+    target = _target(db, "synology", "NAS", host="nas.example.org", username="certpilot", password="alt")
+    cert = _cert(db)
+    a = _assign(db, cert, target)
+    a.deployed_version_id = cert.current.id
+    db.commit()
+
+    def change(**config):
+        instances.save_instance(db, kind=ModuleKind.TARGET, module_cls=cls, name="NAS",
+                                config=cls.Config(username="certpilot", **config), username="admin",
+                                instance=target)
+        db.commit()
+
+    change(host="nas.example.org", password="neu")
+    assert db.get(Assignment, a.id).deployed_version_id == cert.current.id
+    change(host="nas.example.org", port=5002, password="neu")
+    assert db.get(Assignment, a.id).deployed_version_id is None
+    assert assignments.pending(db) == [a]
+    event = db.scalars(select(Event).where(Event.action == "geaendert").order_by(Event.id.desc())).first()
+    assert "neu verteilt" in event.message

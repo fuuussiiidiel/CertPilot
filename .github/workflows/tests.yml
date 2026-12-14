@@ -32,7 +32,12 @@ jobs:
       # gssapi und krb5 (Exchange-Modul) werden gegen libkrb5 gebaut.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libkrb5-dev openssh-sftp-server
       - run: pip install -e ".[dev]"
+      # PowerShell ist auf den Ubuntu-Runnern vorinstalliert; der Injektionstest mit echtem pwsh
+      # (exchange/test_api.py) soll hier laufen und nicht übersprungen werden.
+      - run: pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
       - run: python -m pytest -q
+        env:
+          CERTPILOT_REQUIRE_PWSH: "1"
 
   frontend:
     runs-on: ubuntu-latest
@@ -48,6 +53,71 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  ui:
+    # Startet CertPilot mit Testdaten und prüft alle Seiten in fünf Breiten auf Kästen,
+    # die aus ihrer Karte herauslaufen (frontend/scripts/ueberlauf-pruefen.cjs).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: cp
+          POSTGRES_PASSWORD: cp
+          POSTGRES_DB: cpui
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cp -d cpui"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_USER: cp
+      POSTGRES_PASSWORD: cp
+      POSTGRES_DB: cpui
+      CERTPILOT_SECRET_KEY: nur-fuer-die-ci-kein-echter-schluessel-0123456789
+      CERTPILOT_DATA_DIR: /tmp/cp/data
+      CERTPILOT_CERTS_DIR: /tmp/cp/certs
+      CERTPILOT_LOGS_DIR: /tmp/cp/logs
+      CERTPILOT_BACKUPS_DIR: /tmp/cp/backups
+      CERTPILOT_PASSWORD: ein-langes-passwort-nur-fuer-die-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libkrb5-dev
+      - run: pip install -e .
+      - name: Oberfläche bauen
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: CertPilot starten
+        run: |
+          mkdir -p -m 700 /tmp/cp /tmp/cp/data /tmp/cp/certs /tmp/cp/logs /tmp/cp/backups
+          certpilot migrate
+          python -c "
+          import os
+          from certpilot.core import auth
+          from certpilot.db.session import get_sessionmaker
+          with get_sessionmaker()() as db:
+              auth.create_user(db, 'admin', os.environ['CERTPILOT_PASSWORD'], role='admin')
+              db.commit()
+          "
+          nohup certpilot serve > /tmp/cp/serve.log 2>&1 &
+          for i in $(seq 60); do curl -sk -o /dev/null https://127.0.0.1:8443/health && break; sleep 1; done
+      - name: Playwright installieren
+        working-directory: frontend
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Seiten auf Überlauf prüfen
+        working-directory: frontend
+        run: node scripts/ueberlauf-pruefen.cjs --testdaten
+      - name: Protokoll bei Fehler
+        if: failure()
+        run: tail -50 /tmp/cp/serve.log
 
   script:
     runs-on: ubuntu-latest

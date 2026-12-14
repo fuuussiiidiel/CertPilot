@@ -11,6 +11,7 @@ trotzdem noch zu lesen.
 """
 
 import base64
+import hmac
 import os
 
 from cryptography.exceptions import InvalidTag
@@ -22,6 +23,7 @@ FORMAT_PREFIX = "v1:"
 NONCE_LENGTH = 12  # Empfohlene Länge für AES-GCM
 # Fester Verwendungszweck: derselbe Hauptschlüssel ergibt für andere Zwecke andere Schlüssel.
 HKDF_INFO = b"certpilot:geheimnisse:v1"
+MAC_INFO = b"certpilot:sicherung-mac:v1"
 
 
 class DecryptionError(Exception):
@@ -36,6 +38,17 @@ class SecretBox:
             master_key.encode("utf-8")
         )
         self._aesgcm = AESGCM(key)
+        # Eigener Schlüssel für Prüfsummen (HMAC-SHA256), unabhängig vom Verschlüsselungsschlüssel
+        self._mac_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=MAC_INFO).derive(
+            master_key.encode("utf-8")
+        )
+
+    def mac(self, data: bytes) -> str:
+        """Prüfsumme (HMAC-SHA256, hex) über data; nur mit demselben Hauptschlüssel nachrechenbar."""
+        return hmac.new(self._mac_key, data, "sha256").hexdigest()
+
+    def mac_matches(self, data: bytes, expected: str) -> bool:
+        return isinstance(expected, str) and hmac.compare_digest(self.mac(data), expected)
 
     def encrypt(self, plaintext: str) -> str:
         nonce = os.urandom(NONCE_LENGTH)

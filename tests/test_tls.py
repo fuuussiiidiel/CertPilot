@@ -74,3 +74,30 @@ def test_ssh_ziel_prueft_per_starttls(tmp_path, monkeypatch):
         assert result.ok and "SMTP/STARTTLS" in result.message
     finally:
         server.close()
+
+
+def test_starttls_frist_und_zeilengrenze():
+    """B5: Ein tröpfelnder oder endlos redender Server hält die Prüfung nicht auf."""
+    import socket
+    import time
+
+    import pytest
+
+    from certpilot.modules.common.tls import StartTlsError, _Lines
+
+    a, b = socket.socketpair()
+    with a, b:
+        a.settimeout(10)
+        io = _Lines(a, deadline=0.3)
+        b.sendall(b"220-x")  # Zeile wird nie fertig
+        start = time.monotonic()
+        with pytest.raises(StartTlsError, match="Zeitlimit"):
+            io.reply()
+        assert time.monotonic() - start < 2
+
+    a, b = socket.socketpair()
+    with a, b:
+        a.settimeout(10)
+        b.sendall(b"250-weiter\r\n" * 200)
+        with pytest.raises(StartTlsError, match="Zu viele"):
+            _Lines(a).reply()

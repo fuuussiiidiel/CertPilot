@@ -244,7 +244,7 @@ def test_acme_kontoschluessel_nicht_im_klartext(db):
                 continue
             assert key not in decoded and b"PRIVATE KEY" not in decoded and body not in decoded
     document = backup.read(content)
-    assert document["format_version"] == 2 and "files" not in document
+    assert document["format_version"] >= 2 and "files" not in document
     assert all(v.startswith("v1:") for v in document["files_encrypted"].values())
 
 
@@ -282,6 +282,7 @@ def test_beschaedigte_datei_vor_jeder_aenderung_abgelehnt(engine, db):
     files = document["files_encrypted"]
     names = sorted(files)
     files[names[0]], files[names[1]] = files[names[1]], files[names[0]]  # Inhalte vertauscht
+    _resign(document)  # Prüfsumme passend gemacht: hier geht es um die Bindung Pfad ↔ Inhalt
     problems = backup.check(document)
     assert problems and "beschädigt" in problems[0]
     db.close()
@@ -405,3 +406,139 @@ class _HoldingTlsServer:
         self._stop.set()
         self._thread.join(timeout=3)
         self._sock.close()
+
+
+# --- Prüfbericht 2: Prüfsumme (Format 3), Einspielen in einer Transaktion, Vorab-Sicherung ---
+
+def _resign(document: dict) -> None:
+    from certpilot.core.instances import get_box
+
+    document["mac"] = get_box().mac(backup._canonical(document))
+
+
+def test_veraenderte_sicherung_wird_abgelehnt(engine, db):
+    """S1: Eine eingeschmuggelte Benutzerzeile fällt an der Prüfsumme auf, bevor sich etwas ändert."""
+    _setup(db)
+    document = backup.read(backup.create(db))
+    assert document["format_version"] == 3 and len(document["mac"]) == 64
+    assert backup.check(document) == [] and backup.notes(document) == []
+    evil = dict(document["tables"]["users"][0], id=999, username="eindringling", role="admin")
+    document["tables"]["users"].append(evil)
+    problems = backup.check(document)
+    assert problems and "Prüfsumme" in problems[0]
+    db.close()
+    with pytest.raises(backup.BackupError, match="Prüfsumme"):
+        backup.restore(engine, document)
+    with sessionmaker(bind=engine)() as fresh:
+        assert fresh.scalar(select(User).where(User.username == "eindringling")) is None
+    assert backup.list_files() == []  # abgelehnt vor der Vorab-Sicherung
+
+
+def test_fehlende_pruefsumme_bei_format_3_wird_abgelehnt(db):
+    _setup(db)
+    document = backup.read(backup.create(db))
+    del document["mac"]
+    assert "Prüfsumme" in backup.check(document)[0]
+
+
+def test_format_2_ohne_pruefsumme_bleibt_einspielbar_mit_hinweis(engine, db):
+    _setup(db)
+    document = backup.read(backup.create(db))
+    del document["mac"]
+    document["format_version"] = 2
+    assert backup.check(document) == []
+    assert any("keine Prüfsumme" in note for note in backup.notes(document))
+    db.close()
+    assert backup.restore(engine, document).startswith("1 Zertifikat(e)")
+
+
+def test_unlesbarer_verschluesselter_wert_wird_vorher_erkannt(engine, db):
+    """B3: Jeder verschlüsselte Tabellenwert wird vor dem Löschen probeweise entschlüsselt."""
+    from certpilot.core.crypto import SecretBox
+
+    _setup(db)
+    document = backup.read(backup.create(db))
+    version = document["tables"]["certificate_versions"][0]
+    version["key_pem_encrypted"] = SecretBox("ganz-anderer-" + "k" * 50).encrypt("x")
+    _resign(document)
+    problems = backup.check(document)
+    assert problems and "certificate_versions" in problems[0]
+    db.close()
+    with pytest.raises(backup.BackupError):
+        backup.restore(engine, document)
+    with sessionmaker(bind=engine)() as fresh:
+        assert fresh.scalar(select(func.count()).select_from(Certificate)) == 1
+
+
+def test_vorab_sicherung_vor_dem_einspielen(engine, db):
+    _setup(db)
+    content = backup.create(db)
+    auth.create_user(db, "nachher", "ein-langes-passwort")
+    db.commit()
+    db.close()
+    result = backup.restore(engine, backup.read(content))
+    assert "vorheriger Stand gesichert als certpilot-vor-einspielen-" in result
+    saved = [f for f in backup.list_files() if f.name.startswith("certpilot-vor-einspielen-")]
+    assert len(saved) == 1 and not saved[0].automatic
+    before = backup.read(backup.path_of(saved[0].name).read_bytes())
+    assert "nachher" in [u["username"] for u in before["tables"]["users"]]
+    assert backup.prune(0) == []  # wird nicht automatisch aufgeräumt
+
+
+def test_vorab_sicherung_scheitert_dann_nichts_eingespielt(engine, db, tmp_path, monkeypatch):
+    _setup(db)
+    content = backup.create(db)
+    db.execute(Certificate.__table__.delete())
+    db.commit()
+    db.close()
+    monkeypatch.setattr(backup, "backups_dir", lambda: tmp_path / "gibt-es-nicht")
+    with pytest.raises(backup.BackupError, match="vorher nicht gesichert"):
+        backup.restore(engine, backup.read(content))
+    with sessionmaker(bind=engine)() as fresh:
+        assert fresh.scalar(select(func.count()).select_from(Certificate)) == 0
+
+
+def test_dateinamen_sind_eindeutig(db):
+    """B4: Zwei Sicherungen in derselben Sekunde überschreiben sich nicht."""
+    _setup(db)
+    names = {backup.save(db).name for _ in range(3)}
+    assert len(names) == 3
+    listed = [f.name for f in backup.list_files()]
+    assert sorted(listed) == sorted(names)
+    for name in names:
+        backup.read(backup.path_of(name).read_bytes())
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CERTPILOT_TEST_DATABASE_URL"),
+    reason="CERTPILOT_TEST_DATABASE_URL nicht gesetzt (leere PostgreSQL-Testdatenbank)",
+)
+def test_einspielen_ist_eine_transaktion_postgresql(monkeypatch):
+    """B3: Scheitert ein Schritt mittendrin, ist die Datenbank wie vorher (PostgreSQL rollt auch DDL zurück)."""
+    from sqlalchemy import create_engine
+
+    from certpilot.db.migrate import upgrade_to_head
+
+    engine = create_engine(os.environ["CERTPILOT_TEST_DATABASE_URL"])
+    backup._drop_everything(engine)
+    upgrade_to_head(engine)
+    try:
+        with sessionmaker(bind=engine, expire_on_commit=False)() as db:
+            _setup(db)
+            content = backup.create(db)
+            auth.create_user(db, "bleibt", "ein-langes-passwort")
+            db.commit()
+
+        def broken(connection, meta):
+            raise RuntimeError("Abbruch mitten im Einspielen")
+
+        monkeypatch.setattr(backup, "_reset_sequences", broken)
+        with pytest.raises(backup.BackupError, match="zurückgesetzt"):
+            backup.restore(engine, backup.read(content))
+        with sessionmaker(bind=engine)() as db:
+            assert db.scalar(select(User).where(User.username == "bleibt")) is not None
+            assert db.scalar(select(func.count()).select_from(Certificate)) == 1
+        assert backup.schema_is_current(engine)
+    finally:
+        backup._drop_everything(engine)
+        engine.dispose()

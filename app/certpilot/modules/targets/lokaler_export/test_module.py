@@ -64,3 +64,35 @@ def test_pfx_export(module):
     r = module.deploy(make_test_bundle(), Assignment(format="pkcs12", pfx_password="geheim"))
     assert r.ok and (export_root() / "dienst" / "certificate.pfx").exists()
     assert "geheim" not in " ".join(r.details)
+
+
+def test_pfx_pruefung_vergleicht_inhalt(module):
+    assignment = Assignment(format="pkcs12", pfx_password="geheim")
+    bundle = make_test_bundle()
+    assert module.deploy(bundle, assignment).ok
+    assert module.verify(bundle, assignment).ok
+    assert not module.verify(make_test_bundle(), assignment).ok
+
+
+def test_schreibfehler_gibt_sicherung_mit(module, monkeypatch):
+    from certpilot.modules.targets.lokaler_export import module as mod
+
+    assignment = Assignment(format="pem_fullchain")
+    first = make_test_bundle()
+    assert module.deploy(first, assignment).ok
+    original = mod.write_private
+    calls = []
+
+    def flaky(path, data):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError("Datenträger voll")
+        original(path, data)
+
+    monkeypatch.setattr(mod, "write_private", flaky)
+    result = module.deploy(make_test_bundle(), assignment)
+    assert not result.ok and "Datenträger voll" in result.message
+    assert result.backup
+    monkeypatch.undo()
+    module.rollback(result.backup, assignment)
+    assert module.verify(first, assignment).ok

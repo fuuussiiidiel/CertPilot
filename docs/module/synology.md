@@ -15,8 +15,12 @@ DSM kann ein vorhandenes Zertifikat nicht exportieren. Würde CertPilot es
 einfach überschreiben, gäbe es keinen Weg zurück. Deshalb:
 
 1. Das neue Zertifikat wird mit Kette als **neues** Zertifikat importiert, mit
-   der Beschreibung `CertPilot: <Name> bis <Ablaufdatum>`, z. B.
-   `CertPilot: *.example.org bis 2027-03-01`. Auf Wunsch wird es
+   der Beschreibung `CertPilot: <Name> bis <Ablaufdatum> (<Fingerabdruck>)`,
+   z. B. `CertPilot: *.example.org bis 2027-03-01 (A1B2C3D4)`. Die acht Zeichen
+   am Ende sind der Anfang des SHA-256-Fingerabdrucks; so unterscheiden sich
+   auch zwei Zertifikate mit gleichem Namen und Ablaufdatum (z. B. am selben
+   Tag mit anderem Schlüsseltyp neu ausgestellt). Ältere CertPilot-Zertifikate
+   ohne Fingerabdruck erkennt CertPilot weiter als eigene. Auf Wunsch wird es
    Standardzertifikat.
 2. Die Dienste des bisherigen Zertifikats werden auf das neue umgehängt.
 3. Bei der nächsten Erneuerung übernimmt das neue Zertifikat die Dienste vom

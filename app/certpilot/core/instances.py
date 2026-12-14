@@ -114,8 +114,21 @@ def save_instance(
         db.add(instance)
         action, text = "angelegt", f"„{name}“ ({module_cls.name}) angelegt"
     else:
+        secrets = secret_field_names(type(config))
+        changed = ({k: v for k, v in instance.config.items() if k not in secrets}
+                   != {k: v for k, v in stored.items() if k not in secrets})
         instance.name, instance.config = name, stored
         action, text = "geaendert", f"„{name}“ ({module_cls.name}) geändert"
+        if changed and kind == ModuleKind.TARGET:
+            # Anderer Host, Port, Dienst usw.: Der verteilte Stand gilt nicht mehr als sicher vorhanden,
+            # also alle Zuweisungen beim nächsten Lauf neu verteilen. Ein neues Passwort allein zählt nicht.
+            from certpilot.core import assignments as assignment_store
+
+            reset = assignment_store.for_target(db, instance.id)
+            for item in reset:
+                item.deployed_version_id = None
+            if reset:
+                text += f"; {len(reset)} Zuweisung(en) werden neu verteilt"
     record_event(db, kind.value, action, True, text, username)
     return instance
 

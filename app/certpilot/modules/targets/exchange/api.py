@@ -15,7 +15,8 @@ credential … is invalid“). Deshalb:
   läuft über den Exchange-Server. Der Endpunkt kennt keine Skripte, nur
   einzelne Cmdlets mit Parametern.
 
-Alle Werte aus CertPilot gehen in Skripte nur über ps_quote(), an Cmdlets nur
+Texte gehen in Skripte nur Base64-kodiert über ps_text() (Kennungen wie Thumbprints
+nach Prüfung über ps_quote()), an Cmdlets nur
 als Parameter (nichts wird ausgewertet).
 """
 
@@ -25,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from certpilot.modules.common.winrm import SWITCH, WinRmError, prop, ps_quote
+from certpilot.modules.common.winrm import SWITCH, WinRmError, prop, ps_quote, ps_text
 
 PRELUDE = r"""
 $ErrorActionPreference = 'Stop'
@@ -161,6 +162,17 @@ def _date(value) -> str:
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d")
     return _text(value)[:10]
+
+
+THUMBPRINT = re.compile(r"[0-9A-F]{40}")
+
+
+def check_thumbprint(value: str) -> str:
+    """Thumbprint (SHA-1, 40 Hex-Zeichen) in Großbuchstaben; alles andere ist ein Fehler."""
+    text = str(value).strip().upper()
+    if not THUMBPRINT.fullmatch(text):
+        raise WinRmError(f"Ungültiger Thumbprint: {text[:60]!r}")
+    return text
 
 
 THUMBPRINT_IN_TEXT = re.compile(r"\[Thumbprint\]\s*([0-9A-Fa-f]{40})")
@@ -302,14 +314,14 @@ class ExchangeApi:
   $data = [Convert]::FromBase64String({ps_quote(base64.b64encode(pfx).decode())})
   $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'MachineKeySet,PersistKeySet'
   $all = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
-  $all.Import($data, {ps_quote(password)}, $flags)
+  $all.Import($data, {ps_text(password)}, $flags)
   $my = New-Object Security.Cryptography.X509Certificates.X509Store('My', 'LocalMachine')
   $ca = New-Object Security.Cryptography.X509Certificates.X509Store('CA', 'LocalMachine')
   $my.Open('ReadWrite'); $ca.Open('ReadWrite')
   $tp = ''
   try {{
     foreach ($c in $all) {{
-      if ($c.HasPrivateKey) {{ $c.FriendlyName = {ps_quote(friendly_name)}; $my.Add($c); $tp = $c.Thumbprint }}
+      if ($c.HasPrivateKey) {{ $c.FriendlyName = {ps_text(friendly_name)}; $my.Add($c); $tp = $c.Thumbprint }}
       elseif ($c.Subject -ne $c.Issuer) {{ $ca.Add($c) }}
     }}
   }} finally {{ $my.Close(); $ca.Close() }}
@@ -338,7 +350,7 @@ class ExchangeApi:
 
     def set_backend(self, thumbprint: str) -> str:
         """HTTPS-Bindung der Site „Exchange Back End“ (Port 444) umstellen (über WinRM, http.sys)."""
-        data = self._script(f"  $tp = {ps_quote(thumbprint.upper())}\n" + BACKEND_SCRIPT)
+        data = self._script(f"  $tp = {ps_quote(check_thumbprint(thumbprint))}\n" + BACKEND_SCRIPT)
         return _text(data.get("backend")).upper()
 
     def restart_iis(self) -> bool:

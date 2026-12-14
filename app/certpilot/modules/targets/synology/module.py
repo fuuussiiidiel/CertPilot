@@ -168,7 +168,10 @@ class Module(TargetModule):
         return parse_certs(dsm.list_certs())
 
     def import_desc(self, bundle: CertificateBundle) -> str:
-        return f"{self.own_prefix(bundle)}{bundle.not_after:%Y-%m-%d}"
+        # Der kurze Fingerabdruck unterscheidet zwei Zertifikate mit gleichem Namen und Ablaufdatum
+        # (z. B. am selben Tag neu ausgestellt mit anderem Schlüsseltyp). Ältere Beschreibungen ohne
+        # Fingerabdruck beginnen mit demselben Präfix und werden weiter als eigene erkannt.
+        return f"{self.own_prefix(bundle)}{bundle.not_after:%Y-%m-%d} ({bundle.fingerprint_sha256[:8]})"
 
     @staticmethod
     def own_prefix(bundle: CertificateBundle) -> str:

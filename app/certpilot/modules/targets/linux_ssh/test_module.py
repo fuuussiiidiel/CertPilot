@@ -288,3 +288,43 @@ def test_ohne_sudo_nur_als_root(tmp_path):
     assert _module("apache", tmp_path).validate_config() == []
     # Linux-Server: ohne Befehle geht es auch als normaler Benutzer
     assert _module("linux_ssh", tmp_path).validate_config() == []
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pfx_pruefung_vergleicht_inhalt_nicht_bytes(tmp_path, local, legacy):
+    """Eine PFX-Datei ist bei jedem Erzeugen anders (Salz) – die Prüfung muss trotzdem passen."""
+    target = tmp_path / "ssl"
+    target.mkdir()
+    m = _module("linux_ssh", tmp_path)
+    a = _assignment(type(m), target, format="pkcs12", pfx_password="geheim", pfx_legacy=legacy)
+    bundle = make_test_bundle()
+    assert m.deploy(bundle, a).ok
+    assert m.verify(bundle, a).ok
+    assert m.verify(bundle, a).ok  # zweimal: neu erzeugte PFX hat andere Bytes
+    assert not m.verify(make_test_bundle(), a).ok  # anderes Zertifikat wird erkannt
+    pfx = next(target.iterdir())
+    pfx.write_bytes(b"kaputt")
+    assert not m.verify(bundle, a).ok
+
+
+def test_abbruch_beim_neuladen_gibt_sicherung_mit(tmp_path, local, monkeypatch):
+    from certpilot.modules.common.ssh import RemoteError
+
+    target = tmp_path / "ssl"
+    target.mkdir()
+    m = _module("linux_ssh", tmp_path)
+    a = _assignment(type(m), target, reload_command="true")
+    first = make_test_bundle()
+    assert m.deploy(first, a).ok
+
+    def broken(command, timeout=120):
+        raise RemoteError("Verbindung abgebrochen")
+
+    monkeypatch.setattr(local, "run", broken)
+    result = m.deploy(make_test_bundle(), a)
+    assert not result.ok and "abgebrochen" in result.message
+    assert result.backup and result.backup["saved"]
+    monkeypatch.undo()
+    monkeypatch.setattr(SshTargetBase, "connect", lambda self, learn_host_key=False: local)
+    m.rollback(result.backup, a)
+    assert m.verify(first, a).ok

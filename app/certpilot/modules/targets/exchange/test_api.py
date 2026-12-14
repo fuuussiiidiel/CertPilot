@@ -1,14 +1,74 @@
 """Tests für die PowerShell-Skripte des Exchange-Moduls und die WinRM-Hilfen."""
 
+import base64
 import json
 import os
+import shutil
+import subprocess
 
 import pytest
 
 from certpilot.modules.common import winrm
-from certpilot.modules.common.winrm import WinRm, WinRmError, explain, krb5_conf, principal, ps_quote, realm_for
+from certpilot.modules.common.winrm import (
+    PS_SINGLE_QUOTES, WinRm, WinRmError, explain, krb5_conf, principal, ps_quote, ps_text, realm_for,
+)
 from certpilot.modules.common.winrm import SWITCH
 from certpilot.modules.targets.exchange.api import ExchangeApi, parse_cert, parse_output, parse_services
+
+
+EVIL = [f"CertPilot x{q}; Write-Output INJECTION; {q}" for q in PS_SINGLE_QUOTES] + [
+    "$(Write-Output INJECTION)", "`n; Write-Output INJECTION", "x\n'; Write-Output INJECTION; '"]
+
+
+def test_alle_anfuehrungszeichen_werden_verdoppelt():
+    assert set(PS_SINGLE_QUOTES) == {"'", "\u2018", "\u2019", "\u201a", "\u201b"}
+    for q in PS_SINGLE_QUOTES:
+        assert ps_quote(f"a{q}b") == f"'a{q}{q}b'"
+
+
+def test_ps_text_ohne_sonderzeichen_im_skript():
+    for text in EVIL:
+        expression = ps_text(text)
+        inner = expression.split("FromBase64String('")[1].split("')")[0]
+        assert set(inner) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+        assert base64.b64decode(inner).decode() == text
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None and not os.environ.get("CERTPILOT_REQUIRE_PWSH"),
+                    reason="PowerShell (pwsh) nicht installiert")
+def test_mit_echter_powershell_keine_injektion(tmp_path):
+    """Jeder Text kommt in PowerShell unverändert an, nichts davon wird ausgeführt."""
+    lines = []
+    for i, text in enumerate(EVIL):
+        lines += [f"$a = {ps_text(text)}", f"$b = {ps_quote(text)}",
+                  f"Write-Output ('T{i}:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a)))",
+                  f"Write-Output ('Q{i}:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($b)))"]
+    script = tmp_path / "probe.ps1"
+    script.write_text("\n".join(lines), encoding="utf-8-sig")
+    out = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True,
+                         text=True, timeout=120).stdout
+    assert "INJECTION" not in out.replace("Write-Output INJECTION", "")
+    values = dict(line.split(":", 1) for line in out.splitlines() if ":" in line)
+    for i, text in enumerate(EVIL):
+        assert base64.b64decode(values[f"T{i}"]).decode() == text
+        assert base64.b64decode(values[f"Q{i}"]).decode() == text
+
+
+def test_import_skript_nutzt_base64_fuer_namen_und_passwort():
+    win = FakeWin()
+    ExchangeApi(win, FakeEx()).import_pfx(b"pfx", "pass'wort", "CertPilot x\u201a; Write-Output INJECTION")
+    script = next(s for s in win.scripts if "FromBase64String" in s and "Import(" in s)
+    assert "INJECTION" not in script and "pass'wort" not in script and "\u201a" not in script
+
+
+def test_thumbprint_wird_geprueft():
+    from certpilot.modules.targets.exchange.api import check_thumbprint
+
+    assert check_thumbprint("ab" * 20) == "AB" * 20
+    with pytest.raises(WinRmError):
+        check_thumbprint("AB'; Write-Output x")
+    with pytest.raises(WinRmError):
+        ExchangeApi(FakeWin(), FakeEx()).set_backend("x")
 
 
 def test_ps_quote_wertet_nichts_aus():
@@ -214,7 +274,7 @@ def test_exchange_cmdlets_nur_am_exchange_endpunkt():
     for script in win.scripts:
         assert "ExchangeCertificate" not in script and "PSSnapin" not in script and "Set-Imap" not in script
     imp = next(s for s in win.scripts if "FromBase64String" in s)
-    assert "'pa''ss'" in imp and "MachineKeySet,PersistKeySet" in imp and "'AHBmeA=='" in imp
+    assert ps_text("pa'ss") in imp and "pa'ss" not in imp and "MachineKeySet,PersistKeySet" in imp and "'AHBmeA=='" in imp
     assert any("MSExchangeIMAP4" in s and "Restart-Service" in s for s in win.scripts)
 
     calls = {name: params for name, params in ex.calls}
@@ -288,10 +348,10 @@ def test_dienste_als_text_oder_zahl():
 
 def test_back_end_skript():
     win = FakeWin()
-    win.run = lambda script: (win.scripts.append(script), '{"backend":"ab"}')[1]
-    assert ExchangeApi(win, FakeEx()).set_backend("ab") == "AB"
+    win.run = lambda script: (win.scripts.append(script), '{"backend":"%s"}' % ("ab" * 20))[1]
+    assert ExchangeApi(win, FakeEx()).set_backend("ab" * 20) == "AB" * 20
     script = win.scripts[-1]
-    assert "$tp = 'AB'" in script and "IIS:\\SslBindings\\$ip!444" in script
+    assert f"$tp = '{'AB' * 20}'" in script and "IIS:\\SslBindings\\$ip!444" in script
     assert "'Exchange Back End'" in script and "Remove-Item $path" in script
 
 

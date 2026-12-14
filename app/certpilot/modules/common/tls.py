@@ -50,22 +50,49 @@ def resolve_protocol(protocol: str, port: int) -> str:
     return protocol
 
 
-class _Lines:
-    """Liest Antwortzeilen vom noch unverschlüsselten Socket, ohne über das Zeilenende hinaus zu lesen."""
+STARTTLS_DEADLINE = 30.0  # Sekunden für die ganze Aushandlung, egal wie langsam der Server tröpfelt
+MAX_REPLY_LINES = 100
 
-    def __init__(self, sock: socket.socket):
+
+class _Lines:
+    """Liest Antwortzeilen vom noch unverschlüsselten Socket, ohne über das Zeilenende hinaus zu lesen.
+
+    Begrenzt die Aushandlung insgesamt (Frist) und die Zahl der Zeilen: Ein Server, der
+    Byte für Byte oder endlos Zeilen schickt, hält die Prüfung so nicht auf.
+    """
+
+    def __init__(self, sock: socket.socket, deadline: float = STARTTLS_DEADLINE, max_lines: int = MAX_REPLY_LINES):
         self.sock = sock
+        self.base_timeout = sock.gettimeout()
+        self.deadline = time.monotonic() + deadline
+        self.lines_left = max_lines
+
+    def _recv(self) -> bytes:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise StartTlsError("Zeitlimit für STARTTLS überschritten")
+        self.sock.settimeout(remaining if self.base_timeout is None else min(self.base_timeout, remaining))
+        try:
+            return self.sock.recv(1)
+        except TimeoutError:
+            raise StartTlsError("Zeitlimit für STARTTLS überschritten") from None
 
     def line(self) -> str:
+        self.lines_left -= 1
+        if self.lines_left < 0:
+            raise StartTlsError("Zu viele Antwortzeilen")
         data = bytearray()
         while not data.endswith(b"\n"):
-            chunk = self.sock.recv(1)
+            chunk = self._recv()
             if not chunk:
                 raise StartTlsError("Verbindung vom Server beendet")
             data += chunk
             if len(data) > 4096:
                 raise StartTlsError("Antwortzeile zu lang")
         return data.decode("utf-8", "replace").rstrip("\r\n")
+
+    def restore(self) -> None:
+        self.sock.settimeout(self.base_timeout)
 
     def reply(self) -> str:
         """Mehrzeilige Antwort im SMTP/FTP-Stil (\"250-…\" … \"250 …\"); gibt die letzte Zeile zurück."""
@@ -108,6 +135,7 @@ def _starttls(sock: socket.socket, protocol: str) -> None:
         _expect(io.reply(), "234", "Server bietet kein AUTH TLS an")
     else:
         raise ValueError(f"Unbekanntes Protokoll: {protocol}")
+    io.restore()
 
 
 def fetch_certificate(host: str, port: int, servername: str | None = None, timeout: float = 10,

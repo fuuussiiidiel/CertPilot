@@ -2,13 +2,13 @@
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from certpilot import __version__
 from certpilot.api.deps import SESSION_COOKIE, current_session
-from certpilot.core import auth, twofactor
+from certpilot.core import auth, login_limit, twofactor
 from certpilot.core.app_settings import EMAIL_PATTERN
 from certpilot.core.events import record_event
 from certpilot.core.instances import get_box
@@ -88,10 +88,18 @@ def setup_status(db: Session = Depends(get_db)):
     return {"version": __version__, "has_users": auth.any_user_exists(db)}
 
 
+def _client_address(request: Request) -> str:
+    return request.client.host if request.client else "unbekannt"
+
+
 @router.post("/auth/login")
-def login(body: LoginBody, response: Response, db: Session = Depends(get_db)):
+def login(body: LoginBody, request: Request, response: Response, db: Session = Depends(get_db)):
     try:
-        user = auth.authenticate(db, body.username, body.password)
+        login_limit.count_attempt(_client_address(request))
+        with login_limit.password_slot():
+            user = auth.authenticate(db, body.username, body.password)
+    except login_limit.TooManyAttempts as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after)}) from None
     except auth.AuthError as exc:
         db.commit()  # Fehlversuch und Protokolleintrag speichern
         raise HTTPException(401, str(exc)) from None
@@ -104,8 +112,13 @@ def login(body: LoginBody, response: Response, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/login/2fa")
-def login_second_factor(body: SecondFactorBody, response: Response, db: Session = Depends(get_db)):
+def login_second_factor(body: SecondFactorBody, request: Request, response: Response,
+                        db: Session = Depends(get_db)):
     """Zweiter Schritt: Code aus der App oder ein Wiederherstellungscode."""
+    try:
+        login_limit.count_attempt(_client_address(request))
+    except login_limit.TooManyAttempts as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after)}) from None
     found = twofactor.challenge_user(db, body.challenge)
     if found is None or not found[1].active:
         raise HTTPException(401, "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.")

@@ -15,10 +15,21 @@ Damit das vorher auffällt, enthält die Sicherung einen mit dem Hauptschlüssel
 verschlüsselten Prüfwert; außerdem werden vor jeder Änderung alle Dateien
 probeweise entschlüsselt.
 
+Seit Format 3 trägt die Sicherung eine Prüfsumme (HMAC-SHA256 über das ganze
+Dokument, Schlüssel aus dem Hauptschlüssel abgeleitet). Eine veränderte
+Sicherung – etwa eine eingeschmuggelte Benutzerzeile – wird vor jeder
+Änderung abgelehnt.
+
+Das Einspielen läuft in einer einzigen Datenbank-Transaktion (PostgreSQL
+kann auch Schemaänderungen zurückrollen): Scheitert ein Schritt, bleibt die
+Datenbank, wie sie war. Vorher legt CertPilot automatisch eine Sicherung des
+aktuellen Stands ab (certpilot-vor-einspielen-…).
+
 Format 1 (bis 0.21.0) enthielt die Dateien nur Base64-kodiert, also auch den
 ACME-Kontoschlüssel lesbar. Solche Sicherungen lassen sich weiter einspielen
 (sonst wäre eine alte Sicherung im Notfall wertlos); dabei erscheint ein
 Hinweis, danach eine neue Sicherung zu erstellen und die alten zu löschen.
+Format 1 und 2 haben noch keine Prüfsumme; auch dazu erscheint ein Hinweis.
 
 Die Sicherung hängt nicht von PostgreSQL-Werkzeugen ab (pg_dump im Container
 müsste zur Serverversion passen) und lässt sich auch in eine neuere
@@ -39,8 +50,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from alembic import command
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, MetaData, inspect, select, text
+from sqlalchemy import Connection, Engine, MetaData, inspect, select, text
 from sqlalchemy.orm import Session
 
 from certpilot import __version__
@@ -52,14 +64,15 @@ from certpilot.modules.common.files import write_private
 from certpilot.settings import get_settings
 
 FORMAT = "certpilot-sicherung"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # Dateien aus /data, die in eine Sicherung gehören (relativ zu /data). Nur diese
 # werden gesichert und beim Einspielen geschrieben.
 TRUST_FILES = ("known_hosts", "tls_fingerprints.json")
 # Kurzlebiges, das nach einer Wiederherstellung ohnehin ungültig ist
 SKIP_TABLES = {"login_sessions", "auth_challenges"}
 KEY_CHECK = "certpilot-sicherung"
-NAME_PATTERN = re.compile(r"^certpilot-(auto-)?\d{8}-\d{6}\.json\.gz$")
+NAME_PATTERN = re.compile(r"^certpilot-(auto-|vor-einspielen-)?(\d{8}-\d{6}(?:-\d{1,3})?)\.json\.gz$")
+ENCRYPTED_VALUE = re.compile(r"^v1:[A-Za-z0-9+/]{16,}={0,2}$")
 AUTO_EVERY = timedelta(hours=24) - timedelta(minutes=10)
 
 
@@ -128,14 +141,43 @@ def _data_files() -> list[Path]:
 
 # --- Erstellen ----------------------------------------------------------------------
 
-def create(db: Session) -> bytes:
-    """Erzeugt eine Sicherung (gzip-JSON) aus dem aktuellen Stand der Datenbank."""
+def _read_tables(connection: Connection) -> tuple[dict, str | None]:
     tables = {}
     for table in Base.metadata.sorted_tables:
         if table.name in SKIP_TABLES:
             continue
-        rows = db.execute(select(table)).mappings().all()
+        rows = connection.execute(select(table)).mappings().all()
         tables[table.name] = [{key: _encode(value) for key, value in row.items()} for row in rows]
+    return tables, MigrationContext.configure(connection).get_current_revision()
+
+
+def _snapshot(db: Session) -> tuple[dict, str | None]:
+    """Alle Tabellen aus einem einzigen, nur lesenden Schnappschuss.
+
+    PostgreSQL: REPEATABLE READ, READ ONLY – eine gleichzeitig laufende Verlängerung
+    oder Änderung kann die Sicherung so nicht halb erfassen (z. B. eine Version ohne
+    ihr Zertifikat).
+    """
+    bind = db.get_bind()
+    if isinstance(bind, Connection):
+        return _read_tables(bind)
+    with bind.connect() as connection:
+        if connection.dialect.name == "postgresql":
+            connection = connection.execution_options(isolation_level="REPEATABLE READ",
+                                                      postgresql_readonly=True)
+        with connection.begin():
+            return _read_tables(connection)
+
+
+def _canonical(document: dict) -> bytes:
+    """Bytes, über die die Prüfsumme läuft: alles außer der Prüfsumme selbst, fest sortiert."""
+    body = {key: value for key, value in document.items() if key != "mac"}
+    return json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def create(db: Session) -> bytes:
+    """Erzeugt eine Sicherung (gzip-JSON) aus dem aktuellen Stand der Datenbank."""
+    tables, revision = _snapshot(db)
     data_dir = get_settings().data_dir
     box = get_box()
     # Jede Datei einzeln verschlüsselt; der Pfad ist an den Inhalt gebunden (steht mit im Klartext davor),
@@ -147,12 +189,13 @@ def create(db: Session) -> bytes:
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "app_version": __version__,
-        "schema_revision": current_revision(db.get_bind()),
+        "schema_revision": revision,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "key_check": get_box().encrypt(KEY_CHECK),
+        "key_check": box.encrypt(KEY_CHECK),
         "tables": tables,
         "files_encrypted": files,
     }
+    document["mac"] = box.mac(_canonical(document))
     return gzip.compress(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode())
 
 
@@ -180,7 +223,14 @@ def list_files() -> list[BackupFile]:
             result.append(BackupFile(path.name, stat.st_size,
                                      datetime.fromtimestamp(stat.st_mtime, timezone.utc),
                                      path.name.startswith("certpilot-auto-")))
-    return sorted(result, key=lambda f: f.name.replace("auto-", ""), reverse=True)
+    return sorted(result, key=lambda f: _sort_key(f.name), reverse=True)
+
+
+def _sort_key(name: str) -> tuple:
+    """Nach Zeitpunkt im Namen sortieren (mit laufender Nummer bei gleicher Sekunde)."""
+    stamp = NAME_PATTERN.match(name).group(2)  # 20261214-101500 oder 20261214-101500-2
+    number = stamp[16:] or "1"
+    return stamp[:15], int(number)
 
 
 def path_of(name: str) -> Path:
@@ -193,14 +243,29 @@ def path_of(name: str) -> Path:
     return path
 
 
-def save(db: Session, automatic: bool = False) -> BackupFile:
-    """Erzeugt eine Sicherung und legt sie in /backups ab."""
+def save(db: Session, automatic: bool = False, prefix: str = "") -> BackupFile:
+    """Erzeugt eine Sicherung und legt sie in /backups ab.
+
+    prefix: "auto-" (automatisch) oder "vor-einspielen-" (vor einer Wiederherstellung).
+    """
     folder = backups_dir()
     if not folder.is_dir() or not os.access(folder, os.W_OK):
         raise BackupError(f"Der Ordner {folder} fehlt oder ist nicht beschreibbar (siehe Installation).")
+    prefix = "auto-" if automatic else prefix
     content = create(db)
     now = datetime.now(timezone.utc)
-    name = f"certpilot-{'auto-' if automatic else ''}{now:%Y%m%d-%H%M%S}.json.gz"
+    stem = f"certpilot-{prefix}{now:%Y%m%d-%H%M%S}"
+    # Eindeutiger Name, auch wenn zwei Sicherungen in derselben Sekunde entstehen:
+    # Name exklusiv anlegen (O_EXCL), dann atomar mit dem Inhalt ersetzen.
+    for number in range(1, 1000):
+        name = f"{stem}.json.gz" if number == 1 else f"{stem}-{number}.json.gz"
+        try:
+            os.close(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise BackupError("Kein freier Dateiname für die Sicherung.")
     write_private(folder / name, content)
     return BackupFile(name, len(content), now, automatic)
 
@@ -255,11 +320,17 @@ def decrypt_files(document: dict) -> dict[str, bytes]:
 
 def notes(document: dict) -> list[str]:
     """Hinweise zur Sicherung, die das Einspielen nicht verhindern."""
-    if document.get("format_version", 1) < 2 and document.get("files"):
-        return ["Diese Sicherung stammt von CertPilot 0.21.0 oder älter. Darin steht der private Schlüssel des "
-                "ACME-Kontos unverschlüsselt. Nach dem Einspielen eine neue Sicherung erstellen und die alten "
-                "Sicherungen löschen."]
-    return []
+    result = []
+    version = document.get("format_version", 1)
+    if version < 2 and document.get("files"):
+        result.append("Diese Sicherung stammt von CertPilot 0.21.0 oder älter. Darin steht der private Schlüssel "
+                      "des ACME-Kontos unverschlüsselt. Nach dem Einspielen eine neue Sicherung erstellen und die "
+                      "alten Sicherungen löschen.")
+    if version < 3:
+        result.append("Diese Sicherung stammt von CertPilot 0.25.x oder älter und hat noch keine Prüfsumme: "
+                      "Ob sie seit dem Erstellen verändert wurde, lässt sich nicht feststellen. Nur einspielen, "
+                      "wenn die Datei sicher aus der eigenen Ablage stammt.")
+    return result
 
 
 def check(document: dict) -> list[str]:
@@ -280,24 +351,58 @@ def check(document: dict) -> list[str]:
                         "private Schlüssel wären danach nicht lesbar. Den Hauptschlüssel der gesicherten "
                         "Installation in die .env eintragen.")
         return problems
+    if document.get("format_version", 1) >= 3 and not get_box().mac_matches(_canonical(document),
+                                                                             document.get("mac")):
+        problems.append("Die Prüfsumme der Sicherung stimmt nicht: Die Datei wurde nach dem Erstellen verändert "
+                        "oder ist beschädigt. Nichts eingespielt.")
+        return problems
     try:
         decrypt_files(document)
     except (BackupError, ValueError) as exc:
         problems.append(str(exc) if isinstance(exc, BackupError) else f"Dateien der Sicherung beschädigt: {exc}")
+    bad = _undecryptable_values(document.get("tables") or {})
+    if bad:
+        problems.append(f"{len(bad)} verschlüsselte(r) Wert(e) der Sicherung lassen sich nicht entschlüsseln "
+                        f"(z. B. in Tabelle {bad[0]}). Falscher Hauptschlüssel oder beschädigte Sicherung.")
     return problems
 
 
-def _drop_everything(engine: Engine) -> None:
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _undecryptable_values(tables: dict) -> list[str]:
+    """Probeweise alle verschlüsselten Werte (v1:…) entschlüsseln. Gibt die Tabellen der Fehlschläge zurück."""
+    box = get_box()
+    failed = []
+    for name, rows in tables.items():
+        for row in rows:
+            for value in _strings(row):
+                if ENCRYPTED_VALUE.match(value):
+                    try:
+                        box.decrypt(value)
+                    except DecryptionError:
+                        failed.append(name)
+    return failed
+
+
+def _drop_everything(bind: Engine | Connection) -> None:
     meta = MetaData()
-    meta.reflect(bind=engine)
-    meta.drop_all(bind=engine)
+    meta.reflect(bind=bind)
+    meta.drop_all(bind=bind)
 
 
-def _upgrade(engine: Engine, revision: str) -> None:
+def _upgrade(connection: Connection, revision: str) -> None:
     config = alembic_config()
-    with engine.begin() as connection:
-        config.attributes["connection"] = connection
-        command.upgrade(config, revision)
+    config.attributes["connection"] = connection
+    command.upgrade(config, revision)
 
 
 def _reset_sequences(connection, meta: MetaData) -> None:
@@ -311,30 +416,57 @@ def _reset_sequences(connection, meta: MetaData) -> None:
                 f"COALESCE((SELECT MAX(id) FROM {table.name}), 0) + 1, false)"))
 
 
-def restore(engine: Engine, document: dict) -> str:
-    """Ersetzt alle Daten durch die Sicherung. Gibt eine Zusammenfassung zurück."""
+def save_current_state(engine: Engine) -> str | None:
+    """Sichert den aktuellen Stand vor dem Einspielen. Gibt den Dateinamen zurück (None: leere Datenbank)."""
+    if not schema_is_current(engine):
+        return None  # leere oder alte Datenbank: nichts Sinnvolles zu sichern
+    from sqlalchemy.orm import sessionmaker
+
+    try:
+        with sessionmaker(bind=engine)() as db:
+            return save(db, prefix="vor-einspielen-").name
+    except (BackupError, OSError) as exc:
+        raise BackupError(f"Der aktuelle Stand konnte vorher nicht gesichert werden, nichts eingespielt: {exc}") \
+            from None
+
+
+def restore(engine: Engine, document: dict, save_before: bool = True) -> str:
+    """Ersetzt alle Daten durch die Sicherung. Gibt eine Zusammenfassung zurück.
+
+    Reihenfolge: alles prüfen (Prüfsumme, Hauptschlüssel, jeder verschlüsselte Wert),
+    aktuellen Stand sichern, dann Löschen, Schema, Einfügen und Migration in EINER
+    Transaktion. Scheitert etwas, rollt PostgreSQL alles zurück.
+    """
     problems = check(document)
     if problems:
         raise BackupError(" ".join(problems))
     files = decrypt_files(document)  # vor dem Löschen: ein Fehler hier lässt die Datenbank unverändert
     revision = document["schema_revision"]
-    _drop_everything(engine)
-    _upgrade(engine, revision)
-    meta = MetaData()
-    meta.reflect(bind=engine)
-    with engine.begin() as connection:
-        for table in meta.sorted_tables:
-            rows = document["tables"].get(table.name) or []
-            if not rows:
-                continue
-            columns = set(table.c.keys())
-            connection.execute(table.insert(), [
-                {k: _decode(v) for k, v in row.items() if k in columns} for row in rows])
-        _reset_sequences(connection, meta)
-    _upgrade(engine, "head")
+    saved = save_current_state(engine) if save_before else None
+    try:
+        with engine.begin() as connection:
+            _drop_everything(connection)
+            _upgrade(connection, revision)
+            meta = MetaData()
+            meta.reflect(bind=connection)
+            for table in meta.sorted_tables:
+                rows = document["tables"].get(table.name) or []
+                if not rows:
+                    continue
+                columns = set(table.c.keys())
+                connection.execute(table.insert(), [
+                    {k: _decode(v) for k, v in row.items() if k in columns} for row in rows])
+            _reset_sequences(connection, meta)
+            _upgrade(connection, "head")
+    except Exception as exc:
+        hint = f" Der vorherige Stand liegt in {saved}." if saved else ""
+        raise BackupError(f"Einspielen fehlgeschlagen, die Datenbank wurde zurückgesetzt: {exc}.{hint}") from exc
     _restore_files(files)
     _rewrite_archives(engine)
-    return summary(document)
+    result = summary(document)
+    if saved:
+        result += f"; vorheriger Stand gesichert als {saved}"
+    return result
 
 
 def _restore_files(files: dict[str, bytes]) -> None:

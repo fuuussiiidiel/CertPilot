@@ -15,6 +15,8 @@ from certpilot.core.bundle import CertificateBundle
 
 # Funktion: (Bundle, Optionen) -> {Dateiname: Inhalt}
 RenderFunction = Callable[[CertificateBundle, dict], dict[str, bytes]]
+# Funktion: (erwartet, vorgefunden, Optionen) -> gleicher Inhalt?
+SameFunction = Callable[[bytes, bytes, dict], bool]
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,9 @@ class Format:
     render: RenderFunction
     # Optionen, die das Format versteht, z. B. {"password": "Passwort für die PFX-Datei"}
     options: dict[str, str] = field(default_factory=dict)
+    # Vergleich zweier Dateien dieses Formats. Ohne: Byte für Byte. Nötig, wenn das Format
+    # bei jedem Erzeugen andere Bytes liefert (z. B. PKCS#12 mit zufälligem Salz).
+    same: SameFunction | None = None
 
 
 _FORMATS: dict[str, Format] = {}
@@ -62,3 +67,16 @@ def get_format(format_id: str) -> Format:
 def render(format_id: str, bundle: CertificateBundle, options: dict | None = None) -> dict[str, bytes]:
     """Erzeugt die Dateien eines Formats."""
     return get_format(format_id).render(bundle, options or {})
+
+
+def same_content(format_id: str, expected: bytes, actual: bytes, options: dict) -> bool:
+    """Enthalten zwei Dateien dieses Formats dasselbe? (Inhalt, nicht unbedingt dieselben Bytes)"""
+    if expected == actual:
+        return True
+    fmt = get_format(format_id)
+    if fmt.same is None:
+        return False
+    try:
+        return fmt.same(expected, actual, options)
+    except (ValueError, TypeError):
+        return False  # beschädigt oder falsches Passwort

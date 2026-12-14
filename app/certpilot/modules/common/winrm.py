@@ -18,6 +18,7 @@ geschrieben. Das Ticket wird mit Benutzer und Passwort geholt und liegt nur
 im Speicher.
 """
 
+import base64
 import ipaddress
 import os
 import tempfile
@@ -280,6 +281,29 @@ class WinRm:
             wsman.close()
 
 
+# Zeichen, die PowerShell als einfaches Anführungszeichen liest: ' und die typografischen ‘ ’ ‚ ‛.
+PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+
+
 def ps_quote(value: str) -> str:
-    """Text als PowerShell-String in einfachen Anführungszeichen (nichts wird ausgewertet)."""
-    return "'" + str(value).replace("'", "''").replace("‘", "‘‘").replace("’", "’’") + "'"
+    """Text als PowerShell-String in einfachen Anführungszeichen (nichts wird ausgewertet).
+
+    Jedes Zeichen, das PowerShell als einfaches Anführungszeichen liest, wird
+    verdoppelt. Für Texte, die von außen kommen (z. B. aus einem importierten
+    Zertifikat), besser ps_text() nehmen.
+    """
+    text = str(value)
+    for quote in PS_SINGLE_QUOTES:
+        text = text.replace(quote, quote * 2)
+    return "'" + text + "'"
+
+
+def ps_text(value: str) -> str:
+    """PowerShell-Ausdruck für einen beliebigen Text, ohne ihn ins Skript zu schreiben.
+
+    Der Text geht Base64-kodiert hinein (nur A–Z, a–z, 0–9, +, /, =) und wird
+    erst in PowerShell wieder zu Text. Anführungszeichen, $, Backticks oder
+    Zeilenumbrüche im Text können das Skript so nicht verändern.
+    """
+    encoded = base64.b64encode(str(value).encode("utf-8")).decode("ascii")
+    return f"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')))"

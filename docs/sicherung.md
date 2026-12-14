@@ -24,6 +24,12 @@ neuesten 14 (einstellbar unter **Einstellungen**). Unter **Sicherung** in der
 Oberfläche lassen sich Sicherungen auch von Hand anlegen
 (`certpilot-DATUM-ZEIT.json.gz`), herunterladen und löschen (nur
 Administratoren). Von Hand angelegte Sicherungen löscht CertPilot nie selbst.
+Entstehen zwei Sicherungen in derselben Sekunde, bekommt die zweite eine
+laufende Nummer (`…-2.json.gz`); keine überschreibt die andere.
+
+Gelesen wird die Datenbank in einem einzigen, nur lesenden Schnappschuss
+(PostgreSQL: `REPEATABLE READ`). Läuft währenddessen eine Erneuerung oder
+Verteilung, ist sie entweder ganz oder gar nicht in der Sicherung.
 
 Auf der Kommandozeile:
 
@@ -65,6 +71,20 @@ stehen dort nur verschlüsselt (`v1:…`). Lesbar sind Tabellenwerte wie Namen,
 Domains, Zertifikate (öffentlich), Protokoll und Passwort-Hashes. Sicherungen
 deshalb trotzdem nur an geschützten Orten ablegen.
 
+### Prüfsumme (seit 0.26.0, Format 3)
+
+Jede Sicherung trägt eine Prüfsumme (HMAC-SHA256) über ihren ganzen Inhalt.
+Der Schlüssel dafür wird aus dem Hauptschlüssel abgeleitet; ohne ihn lässt
+sich keine passende Prüfsumme berechnen. Wurde die Datei nach dem Erstellen
+verändert – etwa ein zusätzlicher Administrator in der Benutzertabelle –,
+lehnt CertPilot sie beim Einspielen ab, bevor sich irgendetwas ändert.
+
+Sicherungen aus 0.25.x und älter (Format 1 und 2) haben noch keine Prüfsumme.
+Sie lassen sich weiter einspielen; der Befehl weist dann darauf hin, dass sich
+eine Veränderung nicht feststellen lässt. Solche Dateien nur einspielen, wenn
+sie sicher aus der eigenen Ablage stammen. **Nach dem Update auf 0.26.0 eine
+neue Sicherung anlegen.**
+
 ### Sicherungen aus 0.21.0 und älter
 
 Bis Version 0.21.0 (Format 1) standen die Dateien aus `data/` nur
@@ -85,9 +105,14 @@ Nach dem Update auf 0.22.0:
 ## Sicherung von CertPilot einspielen
 
 Ersetzt **alle** Daten durch die Sicherung, auch Benutzer und Passwörter.
-Vorher prüft CertPilot, ohne etwas zu ändern, ob der Hauptschlüssel passt und
-sich alle Dateien der Sicherung entschlüsseln lassen. Schlägt das fehl, bleibt
-alles, wie es war.
+Vorher prüft CertPilot, ohne etwas zu ändern, ob die Prüfsumme stimmt, der
+Hauptschlüssel passt und sich jeder verschlüsselte Wert und jede Datei der
+Sicherung entschlüsseln lässt. Schlägt das fehl, bleibt alles, wie es war.
+
+Danach legt CertPilot automatisch eine Sicherung des **aktuellen** Stands an
+(`certpilot-vor-einspielen-DATUM-ZEIT.json.gz`). Gelingt das nicht (z. B.
+Ordner voll), wird nichts eingespielt. Diese Sicherungen löscht CertPilot nie
+selbst; nicht mehr gebrauchte unter **Sicherung** löschen.
 
 1. Die Datei muss in `/home/certpilot/backups/` liegen. Sicherungen von
    CertPilot liegen schon dort. Eine heruntergeladene Datei dorthin kopieren
@@ -117,11 +142,13 @@ Was dabei passiert:
    Zertifikate, Ziele, Zuweisungen, Benutzer) und prüft, ob der Hauptschlüssel
    in der `.env` dazu passt und ob die Version die Sicherung kennt. Passt etwas
    nicht, bricht es ab, ohne etwas zu verändern.
-3. Nach der Rückfrage „Fortfahren? (ja/nein)“ und `ja` werden alle Tabellen
-   gelöscht, neu angelegt und mit den Daten der Sicherung gefüllt. Danach wird
-   das Schema auf den neuesten Stand gebracht, ACME-Konto und `known_hosts`
-   werden zurückgeschrieben und die Zertifikatsordner unter `certs/` neu
-   erzeugt.
+3. Nach der Rückfrage „Fortfahren? (ja/nein)“ und `ja` sichert CertPilot den
+   aktuellen Stand (siehe oben). Dann werden in **einer** Datenbank-Transaktion
+   alle Tabellen gelöscht, neu angelegt, mit den Daten der Sicherung gefüllt
+   und auf den neuesten Schemastand gebracht. Scheitert dabei ein Schritt,
+   rollt PostgreSQL alles zurück: Die Datenbank ist dann wie vorher. Erst
+   danach werden ACME-Konto und `known_hosts` zurückgeschrieben und die
+   Zertifikatsordner unter `certs/` neu erzeugt.
 4. Die Oberfläche startet wieder. Alle Benutzer melden sich neu an.
 
 Eine Sicherung einer älteren CertPilot-Version lässt sich in eine neuere
@@ -181,4 +208,7 @@ docker compose -f /home/certpilot/docker-compose.yml exec -T db sh -c 'pg_restor
 |---|---|
 | Ordner backups: /backups existiert nicht | Der Container wurde noch nicht mit dem neuen Ordner gestartet: `docker compose -f /home/certpilot/docker-compose.yml up -d`. Fehlt der Ordner auf dem Host: `install -d -o certpilot -g certpilot -m 700 /home/certpilot/backups` |
 | Einspielen: „Der Hauptschlüssel passt nicht zur Sicherung“ | In der `.env` steht ein anderer `CERTPILOT_SECRET_KEY` als bei der Sicherung. Den alten Hauptschlüssel eintragen, `docker compose -f /home/certpilot/docker-compose.yml up -d` und erneut einspielen. |
+| Einspielen: „Die Prüfsumme der Sicherung stimmt nicht“ | Die Datei wurde nach dem Erstellen verändert oder ist beschädigt (z. B. unvollständig kopiert). Eine andere Sicherung nehmen. Bei Verdacht auf Manipulation: wer hatte Zugriff auf den Ablageort? |
+| Einspielen: „Der aktuelle Stand konnte vorher nicht gesichert werden“ | `/home/certpilot/backups/` ist voll oder nicht beschreibbar. Platz schaffen bzw. Rechte prüfen (`certpilot`, 700) und erneut einspielen. |
+| Einspielen: „Einspielen fehlgeschlagen, die Datenbank wurde zurückgesetzt“ | Ein Schritt ist mittendrin gescheitert; die Datenbank ist unverändert. Die Meldung nennt den Grund und die Vorab-Sicherung. |
 | Einspielen: „Datei … nicht gefunden“ | Die Datei liegt nicht in `/home/certpilot/backups/` oder gehört nicht `certpilot` (Schritt 1). Nur den Dateinamen angeben, ohne Pfad. |
