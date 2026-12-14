@@ -314,6 +314,13 @@ Erneuerung läuft sofort, auch tagsüber. Wer das nicht will, schaltet bei der
 Zuweisung „Automatisch verteilen“ aus und verteilt zu einer ruhigen Zeit von
 Hand. Im Trockenlauf passiert kein Neustart.
 
+Direkt nach dem Neustart antwortet der Exchange-Endpunkt `/PowerShell` oft
+noch eine Weile mit „503 Service Unavailable“ oder „Access Denied“. Die
+Prüfung nach dem Verteilen und ein etwaiger Rücksprung warten deshalb bis zu
+vier Minuten und versuchen es alle zehn Sekunden erneut. Erst wenn Exchange
+dann immer noch nicht antwortet oder ein anderer Fehler kommt, gilt die
+Prüfung als fehlgeschlagen.
+
 Schlägt der `iisreset` fehl, bleibt das neue Zertifikat eingestellt. Im
 Ergebnis steht dann „Achtung: iisreset fehlgeschlagen …“, und IIS sollte
 auf dem Server geprüft werden (`iisreset /status`).

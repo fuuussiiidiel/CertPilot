@@ -25,6 +25,7 @@ Getestet mit Exchange Server SE auf Windows Server 2019. Doku: docs/module/excha
 """
 
 import secrets
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 
@@ -42,6 +43,17 @@ from certpilot.modules.targets.exchange.api import SERVICE_NAMES, ExCert, Exchan
 
 # Anzeigenamen der Zertifikate, die CertPilot importiert, beginnen so. Nur solche löscht CertPilot wieder.
 NAME_PREFIX = "CertPilot "
+# Nach iisreset oder Bindungswechsel ist der Exchange-Endpunkt kurz nicht erreichbar.
+READY_TIMEOUT = 240.0
+READY_RETRY_EVERY = 10.0
+TRANSIENT_MARKERS = ("code: 503", "code: 502", "service unavailable", "access denied", "keine antwort",
+                     "keine verbindung", "connection reset", "connection aborted", "remote end closed")
+
+
+def transient(exc: Exception) -> bool:
+    """Vorübergehender Fehler (IIS startet neu), bei dem sich erneutes Verbinden lohnt?"""
+    text = str(exc).lower()
+    return any(marker in text for marker in TRANSIENT_MARKERS)
 
 
 class Config(ModuleConfig):
@@ -175,6 +187,31 @@ class Module(TargetModule):
             except WinRmError as exc:
                 raise WinRmError(f"Exchange-Endpunkt /PowerShell (Port {self.config.exchange_port}): {exc}") from exc
             yield ExchangeApi(win, ex)
+
+    @contextmanager
+    def connect_when_ready(self) -> Iterator[tuple[ExchangeApi, ExState]]:
+        """Wie connect(), wartet aber, bis Exchange wieder antwortet (nach iisreset oder Bindungswechsel).
+
+        Während IIS neu startet, liefert der Exchange-Endpunkt kurz 503 oder „Access
+        Denied“. Für die Prüfung und den Rücksprung direkt nach dem Verteilen wird
+        deshalb bis zu READY_TIMEOUT Sekunden lang erneut verbunden. Liefert zusätzlich
+        den gelesenen Stand.
+        """
+        deadline = time.monotonic() + READY_TIMEOUT
+        while True:
+            stack = ExitStack()
+            try:
+                api = stack.enter_context(self.connect())
+                state = api.state()
+            except WinRmError as exc:
+                stack.close()
+                if not transient(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(READY_RETRY_EVERY)
+                continue
+            with stack:
+                yield api, state
+            return
 
     def validate_config(self) -> list[str]:
         return self.winrm().problems()
@@ -356,8 +393,8 @@ class Module(TargetModule):
         tp = thumbprint(bundle)
         services = services_of(assignment)
         try:
-            with self.connect() as api:
-                state = api.state()
+            with self.connect_when_ready() as (_api, state):
+                pass
         except WinRmError as exc:
             return Result(False, f"Prüfung fehlgeschlagen: {exc}")
         cert = state.cert(tp)
@@ -419,8 +456,7 @@ class Module(TargetModule):
         errors: list[str] = []
         new = str(backup.get("thumbprint") or "")
         try:
-            with self.connect() as api:
-                state = api.state()
+            with self.connect_when_ready() as (api, state):
                 wanted: dict[str, list[str]] = {}
                 for service in ("iis", "smtp"):
                     old = str(backup.get(service) or "")

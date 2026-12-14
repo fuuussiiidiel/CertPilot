@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.26.4] – 2026-12-14
+
+### Behoben
+- **Exchange: Mit „IIS danach neu starten (iisreset)“ scheiterte die Prüfung nach dem Verteilen mit „503 Service Unavailable“, und auch der Rücksprung kam nicht durch.** Direkt nach dem Neustart nimmt der Exchange-Endpunkt `/PowerShell` noch keine Verbindungen an. Prüfung und Rücksprung warten jetzt bis zu vier Minuten auf Exchange und versuchen es alle zehn Sekunden erneut (bei 503/502, „Access Denied“ und abgebrochenen Verbindungen). Andere Fehler melden sie weiterhin sofort.
+
 ## [0.26.3] – 2026-12-14
 
 ### Behoben

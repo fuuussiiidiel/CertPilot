@@ -348,3 +348,55 @@ def test_zertifikat_an_weiterer_bindung_wird_nie_geloescht(module, fake, bundle)
     assert OLDER_CP in fake.certs
     details = module.test_connection().details
     assert any("Weitere HTTPS-Bindung" in d and "127.0.0.1:443:" in d for d in details)
+
+
+def _flaky_connect(module, fake, monkeypatch, errors):
+    """connect(), das zuerst die gegebenen Fehler wirft (wie während iisreset), dann funktioniert."""
+    from certpilot.modules.targets.exchange import module as exchange_module
+
+    monkeypatch.setattr(exchange_module, "READY_RETRY_EVERY", 0)
+    pending = list(errors)
+    attempts = []
+
+    @contextmanager
+    def connect():
+        attempts.append(1)
+        if pending:
+            raise WinRmError(pending.pop(0))
+        yield fake
+
+    monkeypatch.setattr(module, "connect", connect)
+    return attempts
+
+
+def test_pruefung_wartet_bis_exchange_nach_iisreset_antwortet(module, fake, bundle, monkeypatch):
+    assert module.deploy(bundle, assignment(restart_iis=True)).ok
+    attempts = _flaky_connect(module, fake, monkeypatch, [
+        "Exchange-Endpunkt /PowerShell (Port 80): WinRM: WinRMTransportError: Bad HTTP response returned from "
+        "the server. Code: 503, Content: 'Service Unavailable'",
+        "Exchange-Endpunkt /PowerShell (Port 80): WinRM: ... Code: 400, Content: '[ClientAccessServer=EX] "
+        "Access Denied'",
+    ])
+    result = module.verify(bundle, assignment())
+    assert result.ok, result.message
+    assert len(attempts) == 3
+
+
+def test_ruecksprung_wartet_ebenfalls(module, fake, bundle, monkeypatch):
+    result = module.deploy(bundle, assignment())
+    attempts = _flaky_connect(module, fake, monkeypatch, ["WinRM: Keine Antwort von exchange:5985."])
+    assert module.rollback(result.backup, assignment()).ok
+    assert fake.iis == OLD and len(attempts) == 2
+
+
+def test_dauerhafter_fehler_wird_nicht_endlos_wiederholt(module, fake, bundle, monkeypatch):
+    from certpilot.modules.targets.exchange import module as exchange_module
+
+    assert module.deploy(bundle, assignment()).ok
+    attempts = _flaky_connect(module, fake, monkeypatch, ["Kerberos: Anmeldung abgelehnt – Passwort falsch."] * 5)
+    assert not module.verify(bundle, assignment()).ok
+    assert len(attempts) == 1  # kein vorübergehender Fehler: sofort aufgeben
+    monkeypatch.setattr(exchange_module, "READY_TIMEOUT", 0)
+    attempts = _flaky_connect(module, fake, monkeypatch, ["Code: 503"] * 5)
+    assert not module.verify(bundle, assignment()).ok
+    assert len(attempts) == 1  # Frist abgelaufen
