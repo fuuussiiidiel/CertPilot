@@ -234,7 +234,9 @@ PostgreSQL, Zugriff über SQLAlchemy. Das Schema wird mit **Alembic** versionier
 
 ## Entwicklung
 
-Tests lokal ausführen (Python 3.12 oder neuer):
+Tests lokal ausführen (Python 3.12 oder neuer). gssapi und krb5 (Exchange-Modul)
+werden dabei gegen MIT Kerberos gebaut, unter Debian/Ubuntu vorher
+`apt install gcc libkrb5-dev`:
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest

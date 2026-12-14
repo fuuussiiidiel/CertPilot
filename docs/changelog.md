@@ -15,6 +15,7 @@ Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 
 ### Geändert
 - Dockerfile: Die Python-Pakete werden in einer eigenen Stufe gebaut (gssapi und krb5 brauchen einen Compiler und `libkrb5-dev`); das fertige Image enthält nur die Laufzeitbibliotheken von MIT Kerberos.
+- Lokale Entwicklung braucht `libkrb5-dev` (siehe Architektur → Entwicklung).
 - Automatische Tests auf GitHub bauen jetzt auch das Container-Image und prüfen, ob Kerberos, lego und CertPilot darin starten.
 
 ## [0.20.2] – 2026-12-14
