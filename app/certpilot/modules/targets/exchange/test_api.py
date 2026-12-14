@@ -423,3 +423,31 @@ def test_fingerabdruck_frisch_aus_http_sys(tmp_path):
     assert calls.read_text().split("\n")[:4] == [
         "http show sslcert ipport=0.0.0.0:443", "http show sslcert ipport=0.0.0.0:443",
         "http show sslcert ipport=127.0.0.1:443", "http show sslcert hostnameport=mail.example.org:443"]
+
+
+def test_schalter_werden_als_true_uebertragen(monkeypatch):
+    """-Force muss als -Force:$true ankommen; ohne Wert fragte Enable-ExchangeCertificate nach (SMTP)."""
+    import pypsrp.powershell
+
+    from certpilot.modules.common import winrm
+
+    sent = []
+
+    class FakePowerShell:
+        had_errors = False
+
+        def __init__(self, pool):
+            self.streams = None
+
+        def add_cmdlet(self, name):
+            sent.append(("cmdlet", name))
+
+        def add_parameter(self, name, value=None):
+            sent.append((name, value))
+
+        def invoke(self):
+            return []
+
+    monkeypatch.setattr(pypsrp.powershell, "PowerShell", FakePowerShell)
+    winrm.WinRmSession(None).call("Enable-ExchangeCertificate", Thumbprint="AB", Force=SWITCH)
+    assert ("Force", True) in sent and ("Thumbprint", "AB") in sent

@@ -401,6 +401,7 @@ würde. Er ändert nichts.
 | Hinweis: Get-ExchangeCertificate liefert keine Zertifikate | Dem Konto fehlt die Rolle „Exchange Server Certificates“ (in „Server Management“ enthalten). |
 | Die HTTPS-Bindung der Default Web Site zeigt noch auf … | Bis 0.26.0 las CertPilot die Bindung aus einem Zwischenspeicher und hielt eine gelungene Umstellung für gescheitert. Ab 0.26.1 behoben. Tritt es danach noch auf: Bindungen und `netsh http show sslcert ipport=0.0.0.0:443` auf dem Server prüfen. |
 | Verbindungstest: „Weitere HTTPS-Bindung … 127.0.0.1:443“ | Exchange legt diese Bindung für interne Zugriffe an, normalerweise mit dem selbst signierten Zertifikat „Microsoft Exchange“. Exchange und CertPilot stellen sie nicht um. Hängt dort ein gekauftes oder altes Wildcard-Zertifikat, vor dessen Ablauf im IIS-Manager wieder „Microsoft Exchange“ auswählen. |
+| A command that prompts the user failed … SMTP-Standardzertifikat überschrieben werden? | Kam bis 0.26.2 vor (Schalter `-Force` kam nicht an). Ab 0.26.3 behoben, CertPilot aktualisieren. |
 | IIS nutzt noch … | Bindung der Default Web Site von Hand prüfen: IIS-Manager → Default Web Site → Bindungen → https. |
 | Reverse-Proxy passt nicht zum Exchange-Server | Zuweisung am Proxy verteilen und prüfen. |
 

@@ -158,7 +158,9 @@ class WinRmSession:
     def call(self, cmdlet: str, **parameters) -> list:
         """Ein einzelnes Cmdlet mit Parametern (für Endpunkte ohne Skriptsprache, z. B. Exchange).
 
-        Ein Parameter mit dem Wert SWITCH ist ein Schalter ohne Wert (-Force).
+        Ein Parameter mit dem Wert SWITCH ist ein Schalter. Er wird ausdrücklich als
+        -Name:$true übertragen: Ohne Wert (Nil) kam z. B. -Force am Exchange-Endpunkt
+        nicht an, und Enable-ExchangeCertificate wollte nachfragen.
         Fehler des Cmdlets werden zu WinRmError.
         """
         from pypsrp.powershell import PowerShell
@@ -167,7 +169,7 @@ class WinRmSession:
         ps.add_cmdlet(cmdlet)
         for name, value in parameters.items():
             if value is SWITCH:
-                ps.add_parameter(name)
+                ps.add_parameter(name, True)
             else:
                 ps.add_parameter(name, value)
         output = ps.invoke()

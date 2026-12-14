@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.26.3] – 2026-12-14
+
+### Behoben
+- **Exchange: „A command that prompts the user failed … Soll das vorhandene SMTP-Standardzertifikat überschrieben werden?“** Schalter wie `-Force` kamen am Exchange-Endpunkt ohne Wert nicht als „an“ an, `Enable-ExchangeCertificate` wollte deshalb nachfragen. CertPilot überträgt Schalter jetzt ausdrücklich als `-Force:$true`.
+
 ## [0.26.2] – 2026-12-14
 
 ### Verbessert
