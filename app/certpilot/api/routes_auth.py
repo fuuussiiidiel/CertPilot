@@ -61,10 +61,16 @@ def me_info(db: Session, user: User) -> dict:
     }
 
 
-def _start_session(db: Session, user: User, response: Response, how: str = "") -> dict:
+def _start_session(db: Session, user: User, response: Response, how: str = "", second_factor: bool = False) -> dict:
     auth.complete_login(db, user, how)
+    _issue_session(db, user, response, second_factor)
+    return me_info(db, user)
+
+
+def _issue_session(db: Session, user: User, response: Response, second_factor: bool) -> None:
+    """Neue Sitzung anlegen, festschreiben und als Cookie setzen."""
     settings = get_settings()
-    new = auth.create_session(db, user, timedelta(hours=settings.session_hours))
+    new = auth.create_session(db, user, timedelta(hours=settings.session_hours), second_factor=second_factor)
     db.commit()
     response.set_cookie(
         SESSION_COOKIE,
@@ -74,7 +80,6 @@ def _start_session(db: Session, user: User, response: Response, how: str = "") -
         samesite="strict",  # wird bei Aufrufen von fremden Seiten nicht mitgeschickt
         secure=True,  # nur über HTTPS
     )
-    return me_info(db, user)
 
 
 @router.get("/setup")
@@ -108,16 +113,22 @@ def login_second_factor(body: SecondFactorBody, response: Response, db: Session 
     if auth.is_locked(user):
         raise HTTPException(401, "Zu viele Fehlversuche. Das Konto ist vorübergehend gesperrt, bitte später "
                                  "erneut versuchen.")
-    how = twofactor.verify(user, get_box(), body.code)
+    # Versuch zuerst zählen und festschreiben: gleichzeitige Anfragen teilen sich die 5 Versuche.
+    if not twofactor.reserve_attempt(db, challenge):
+        db.commit()
+        raise HTTPException(401, "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.")
+    db.commit()
+    how = twofactor.verify(db, user, get_box(), body.code)
     if how is None:
-        challenge.attempts += 1
         auth.register_failure(db, user, "Falscher Code der Zwei-Faktor-Anmeldung")
         raise HTTPException(401, "Der Code ist falsch oder wurde schon verwendet.")
-    db.delete(challenge)
+    if not twofactor.finish_challenge(db, challenge):
+        db.rollback()  # Code bleibt unverbraucht; der Zwischenschritt hat schon eine Sitzung ergeben
+        raise HTTPException(401, "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.")
     note = ""
     if how == "recovery":
         note = f" (mit Wiederherstellungscode, noch {len(user.recovery_codes)} übrig)"
-    return _start_session(db, user, response, note)
+    return _start_session(db, user, response, note, second_factor=True)
 
 
 @router.post("/auth/logout", status_code=204)
@@ -183,13 +194,17 @@ def two_factor_setup(session: LoginSession = Depends(current_session), db: Sessi
 
 
 @router.post("/auth/2fa/activate")
-def two_factor_activate(body: CodeBody, session: LoginSession = Depends(current_session),
+def two_factor_activate(body: CodeBody, response: Response, session: LoginSession = Depends(current_session),
                         db: Session = Depends(get_db)):
-    codes = twofactor.activate(db, session.user, get_box(), body.code)
+    user = session.user
+    codes = twofactor.activate(db, user, get_box(), body.code)
     if codes is None:
         raise HTTPException(400, "Der Code passt nicht. Uhrzeit auf dem Handy prüfen und den aktuellen Code "
                                  "eingeben.")
-    db.commit()
+    # Alle bisherigen Sitzungen (auch auf anderen Geräten) entstanden ohne zweiten Faktor: beenden.
+    # Diese hier wird durch eine neue ersetzt, die den eben bestandenen Code festhält.
+    auth.end_all_sessions(db, user)
+    _issue_session(db, user, response, second_factor=True)
     return {"recovery_codes": codes}
 
 
@@ -197,7 +212,8 @@ def two_factor_activate(body: CodeBody, session: LoginSession = Depends(current_
 def two_factor_new_codes(body: CodeBody, session: LoginSession = Depends(current_session),
                          db: Session = Depends(get_db)):
     user = session.user
-    if not user.two_factor or twofactor.verify(user, get_box(), body.code) != "totp":
+    if not user.two_factor or twofactor.verify(db, user, get_box(), body.code) != "totp":
+        db.rollback()  # ein versehentlich eingegebener Wiederherstellungscode bleibt gültig
         raise HTTPException(400, "Bitte einen gültigen Code aus der App eingeben.")
     codes = twofactor.new_recovery_codes(user)
     record_event(db, "konto", "2fa_codes_erneuert", True, "Neue Wiederherstellungscodes erzeugt", user.username)

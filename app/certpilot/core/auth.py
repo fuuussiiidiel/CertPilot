@@ -14,12 +14,12 @@ from datetime import datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from certpilot.core.events import record_event
 from certpilot.db.base import utcnow
-from certpilot.db.models import LoginSession, User
+from certpilot.db.models import AuthChallenge, LoginSession, User
 
 MAX_FAILED_LOGINS = 5
 LOCK_MINUTES = 15
@@ -96,7 +96,13 @@ def active_admins(db: Session) -> list[User]:
 
 
 def end_all_sessions(db: Session, user: User) -> None:
+    """Beendet alle Sitzungen des Benutzers und verwirft begonnene Anmeldungen (offene Zwei-Faktor-Schritte).
+
+    Aufgerufen bei Passwortwechsel und -reset, Deaktivierung, Zurücksetzen und
+    Einrichten der Zwei-Faktor-Anmeldung.
+    """
     db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+    db.execute(delete(AuthChallenge).where(AuthChallenge.user_id == user.id))
 
 
 def set_password(db: Session, user: User, new_password: str, reason: str) -> None:
@@ -151,7 +157,10 @@ def authenticate(db: Session, username: str, password: str, now: datetime | None
 def register_failure(db: Session, user: User, reason: str, now: datetime | None = None) -> None:
     """Fehlversuch zählen (Passwort oder Code) und das Konto nach zu vielen Versuchen sperren."""
     now = now or utcnow()
-    user.failed_logins += 1
+    # Atomar in der Datenbank hochzählen: gleichzeitige Fehlversuche gehen nicht verloren.
+    db.execute(update(User).where(User.id == user.id).values(failed_logins=User.failed_logins + 1)
+               .execution_options(synchronize_session=False))
+    db.refresh(user, ["failed_logins"])
     message = f"{reason} (Fehlversuch {user.failed_logins})"
     if user.failed_logins >= MAX_FAILED_LOGINS:
         user.locked_until = now + timedelta(minutes=LOCK_MINUTES)
@@ -185,7 +194,9 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
-def create_session(db: Session, user: User, lifetime: timedelta, now: datetime | None = None) -> NewSession:
+def create_session(db: Session, user: User, lifetime: timedelta, now: datetime | None = None,
+                   second_factor: bool = False) -> NewSession:
+    """Neue Sitzung. second_factor=True nur nach bestandenem zweitem Faktor (oder beim Einrichten)."""
     now = now or utcnow()
     # Bei der Gelegenheit abgelaufene Sitzungen aufräumen.
     db.execute(delete(LoginSession).where(LoginSession.expires_at < now))
@@ -196,6 +207,7 @@ def create_session(db: Session, user: User, lifetime: timedelta, now: datetime |
         csrf_token=secrets.token_urlsafe(32),
         created_at=now,
         expires_at=now + lifetime,
+        second_factor=second_factor,
     )
     db.add(session)
     return NewSession(token=token, session=session)
@@ -208,6 +220,9 @@ def resolve_session(db: Session, token: str | None, now: datetime | None = None)
     now = now or utcnow()
     session = db.scalar(select(LoginSession).where(LoginSession.token_hash == _hash_token(token)))
     if session is None or session.expires_at <= now or not session.user.active:
+        return None
+    if session.user.two_factor and not session.second_factor:
+        # Sitzung von vor der Einrichtung der Zwei-Faktor-Anmeldung (oder ohne zweiten Faktor): ungültig.
         return None
     return session
 

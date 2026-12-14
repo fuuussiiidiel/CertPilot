@@ -167,6 +167,8 @@ def cmd_backup_restore(args) -> None:
         sys.exit("\n".join(problems))
     print(f"Sicherung vom {document['created_at'][:19].replace('T', ' ')} UTC, CertPilot {document['app_version']}:")
     print(f"  {backup.summary(document)}")
+    for note in backup.notes(document):
+        print(f"Hinweis: {note}")
     print("Alle Daten in der Datenbank werden durch die Sicherung ersetzt.")
     if not args.ja and input("Fortfahren? (ja/nein) ").strip().lower() != "ja":
         sys.exit("Abgebrochen, nichts verändert.")
@@ -179,6 +181,8 @@ def cmd_backup_restore(args) -> None:
         record_event(db, "sicherung", "eingespielt", True, f"Sicherung {path.name} eingespielt ({result})", None)
         db.commit()
     print(f"Eingespielt: {result}. Alle Benutzer müssen sich neu anmelden.")
+    for note in backup.notes(document):
+        print(f"Hinweis: {note}")
 
 
 def main(argv: list[str] | None = None) -> None:

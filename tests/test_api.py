@@ -12,13 +12,51 @@ PASSWORD = "ein-langes-passwort"
 def test_health_ohne_anmeldung(client):
     for path in ("/health", "/api/health"):
         response = client.get(path)
-        assert response.status_code == 200 and response.json()["status"] == "ok"
+        assert response.status_code == 200 and response.json() == {"status": "ok"}
 
 
-def test_health_fehler_liefert_503(client, monkeypatch):
-    monkeypatch.setattr(status, "run_default_checks", lambda: [CheckResult("Ordner certs", False, "fehlt")])
+def test_health_fehler_liefert_503_ohne_einzelheiten(client, monkeypatch):
+    secret_detail = "OperationalError: connection to server at 192.0.2.5 failed: password authentication failed"
+    monkeypatch.setattr(status, "run_default_checks", lambda: [CheckResult("Datenbank", False, secret_detail)])
+    status.reset_cache()
     response = client.get("/health")
-    assert response.status_code == 503 and response.json()["status"] == "fehler"
+    assert response.status_code == 503 and response.json() == {"status": "fehler"}
+    assert "192.0.2.5" not in response.text and "Datenbank" not in response.text
+
+
+def test_health_prueft_nicht_bei_jedem_aufruf(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(status, "run_default_checks", lambda: calls.append(1) or [CheckResult("x", True, "")])
+    status.reset_cache()
+    for _ in range(20):
+        assert client.get("/health").status_code == 200
+    assert len(calls) == 1
+
+
+def test_health_gleichzeitige_aufrufe_pruefen_einmal(monkeypatch):
+    import threading
+    import time
+
+    calls = []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.2)
+        return [CheckResult("x", True, "")]
+
+    monkeypatch.setattr(status, "run_default_checks", slow)
+    status.reset_cache()
+    threads = [threading.Thread(target=status.cached_checks) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+
+
+def test_einzelheiten_nur_angemeldet(client, api):
+    overview = api.get("/api/overview").json()
+    assert overview["checks"][0]["name"] == "Datenbank"
 
 
 def test_setup_status(client, db):

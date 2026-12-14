@@ -8,6 +8,8 @@ werden kann.
 import os
 import stat
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +17,11 @@ from sqlalchemy import text
 
 from certpilot.db import migrate
 from certpilot.settings import Settings, get_settings
+
+# Öffentlicher Healthcheck: Ergebnis so lange wiederverwenden (Docker fragt alle 30 Sekunden)
+HEALTH_CACHE_SECONDS = 15
+_health_lock = threading.Lock()
+_health_cache: tuple[float, list] | None = None
 
 # Platzhalter aus .env.example; wer ihn nicht ersetzt, hat noch nicht konfiguriert.
 PLACEHOLDER = "BITTE_AENDERN"
@@ -147,3 +154,22 @@ def run_default_checks() -> list[CheckResult]:
     from certpilot.db.session import get_engine
 
     return run_checks(get_settings(), get_engine())
+
+
+def cached_checks(max_age: float = HEALTH_CACHE_SECONDS) -> list[CheckResult]:
+    """Prüfungen für den öffentlichen Healthcheck: höchstens alle max_age Sekunden wirklich ausführen.
+
+    Gleichzeitige Aufrufe warten auf eine einzige laufende Prüfung, statt
+    jeweils selbst Datenbank und lego zu starten.
+    """
+    global _health_cache
+    with _health_lock:
+        if _health_cache is None or time.monotonic() - _health_cache[0] > max_age:
+            _health_cache = (time.monotonic(), run_default_checks())
+        return _health_cache[1]
+
+
+def reset_cache() -> None:
+    global _health_cache
+    with _health_lock:
+        _health_cache = None

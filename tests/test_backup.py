@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -27,7 +28,7 @@ def _setup(db):
 def test_sicherung_enthaelt_daten_aber_keine_sitzungen(db):
     _setup(db)
     document = backup.read(backup.create(db))
-    assert document["format"] == "certpilot-sicherung" and document["schema_revision"] == "0008"
+    assert document["format"] == "certpilot-sicherung" and document["schema_revision"] == "0009"
     assert [r["name"] for r in document["tables"]["certificates"]] == ["Wildcard"]
     assert "login_sessions" not in document["tables"] and "auth_challenges" not in document["tables"]
     version = document["tables"]["certificate_versions"][0]
@@ -196,3 +197,211 @@ def test_wiederherstellung_postgresql():
     finally:
         backup._drop_everything(engine)
         engine.dispose()
+
+
+# --- Format 2: Dateien aus /data verschlüsselt (ACME-Kontoschlüssel, Vertrauen der Ziele) ---
+
+def _acme_account() -> tuple[Path, bytes]:
+    """Realistisches lego-Konto: Kontodaten und privater EC-Schlüssel wie von lego angelegt."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    base = get_settings().data_dir / "lego" / "accounts" / "acme-v02.api.letsencrypt.org" / "certs@example.org"
+    (base / "keys").mkdir(parents=True)
+    key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+    (base / "keys" / "certs@example.org.key").write_bytes(key)
+    (base / "account.json").write_text('{"email": "certs@example.org", "registration": {"uri": "https://acme.example/1"}}')
+    return base / "keys" / "certs@example.org.key", key
+
+
+def _all_strings(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _all_strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _all_strings(v)
+    elif isinstance(value, str):
+        yield value
+
+
+def test_acme_kontoschluessel_nicht_im_klartext(db):
+    import base64
+
+    _setup(db)
+    _, key = _acme_account()
+    content = backup.create(db)
+    raw = gzip.decompress(content)
+    body = b"".join(key.splitlines()[1:-1])  # Base64-Inhalt der PEM-Datei
+    assert key not in raw and body not in raw and b"PRIVATE KEY" not in raw
+    for text in _all_strings(json.loads(raw)):
+        for candidate in (text, text.split(":", 1)[-1]):
+            try:
+                decoded = base64.b64decode(candidate, validate=True)
+            except ValueError:
+                continue
+            assert key not in decoded and b"PRIVATE KEY" not in decoded and body not in decoded
+    document = backup.read(content)
+    assert document["format_version"] == 2 and "files" not in document
+    assert all(v.startswith("v1:") for v in document["files_encrypted"].values())
+
+
+def test_dateien_wiederherstellen_mit_richtigem_schluessel(engine, db):
+    _setup(db)
+    key_file, key = _acme_account()
+    content = backup.create(db)
+    key_file.unlink()
+    db.close()
+    backup.restore(engine, backup.read(content))
+    assert key_file.read_bytes() == key
+    assert oct(key_file.stat().st_mode & 0o777) == "0o600"
+
+
+def test_falscher_schluessel_vor_jeder_aenderung_abgelehnt(engine, db, monkeypatch):
+    _setup(db)
+    key_file, key = _acme_account()
+    content = backup.create(db)
+    key_file.write_bytes(b"neuer Stand")
+    db.close()
+    monkeypatch.setenv("CERTPILOT_SECRET_KEY", "anderer-" + "k" * 60)
+    get_settings.cache_clear()
+    with pytest.raises(backup.BackupError, match="Hauptschlüssel"):
+        backup.restore(engine, backup.read(content))
+    # Nichts verändert: Datenbank und Dateien wie vorher
+    with sessionmaker(bind=engine)() as fresh:
+        assert fresh.scalars(select(Certificate)).one().name == "Wildcard"
+    assert key_file.read_bytes() == b"neuer Stand"
+
+
+def test_beschaedigte_datei_vor_jeder_aenderung_abgelehnt(engine, db):
+    _setup(db)
+    _acme_account()
+    document = backup.read(backup.create(db))
+    files = document["files_encrypted"]
+    names = sorted(files)
+    files[names[0]], files[names[1]] = files[names[1]], files[names[0]]  # Inhalte vertauscht
+    problems = backup.check(document)
+    assert problems and "beschädigt" in problems[0]
+    db.close()
+    with pytest.raises(backup.BackupError):
+        backup.restore(engine, document)
+    with sessionmaker(bind=engine)() as fresh:
+        assert fresh.scalar(select(func.count()).select_from(Certificate)) == 1
+
+
+def test_alte_sicherung_format_1_bleibt_einspielbar(engine, db):
+    import base64
+
+    _setup(db)
+    document = backup.read(backup.create(db))
+    del document["files_encrypted"]
+    document["format_version"] = 1
+    document["files"] = {
+        "lego/accounts/acme/konto.json": base64.b64encode(b'{"alt": 1}').decode(),
+        "../ausserhalb.txt": base64.b64encode(b"nein").decode(),
+        "module/target/1/irgendwas.sh": base64.b64encode(b"nein").decode(),
+    }
+    assert backup.check(document) == []
+    assert backup.notes(document) and "unverschlüsselt" in backup.notes(document)[0]
+    db.close()
+    backup.restore(engine, document)
+    data = get_settings().data_dir
+    assert (data / "lego" / "accounts" / "acme" / "konto.json").read_bytes() == b'{"alt": 1}'
+    assert not (data.parent / "ausserhalb.txt").exists()
+    assert not (data / "module" / "target" / "1" / "irgendwas.sh").exists()
+
+
+def test_dateiauswahl_eng_begrenzt():
+    assert backup.allowed_file("lego/accounts/acme/x/keys/a.key")
+    assert backup.allowed_file("module/target/3/known_hosts")
+    assert backup.allowed_file("module/target/3/tls_fingerprints.json")
+    for bad in ("lego/certificates/a.key", "module/target/3/backups/a.pem", "module/target/x/known_hosts",
+                "module/target/3/sub/known_hosts", "../module/target/3/known_hosts", "/etc/passwd",
+                "lego/accounts/../../x"):
+        assert not backup.allowed_file(bad), bad
+
+
+def test_synology_vertrauen_ueberlebt_wiederherstellung(engine, db, tmp_path, monkeypatch):
+    """Gelernter Fingerprint der NAS: nach Wiederherstellung in eine frische Ablage weiter bekannt."""
+    from certpilot.modules.base import ModuleContext
+    from certpilot.modules.targets.synology.dsm import DsmClient, DsmError
+    from certpilot.modules.targets.synology.module import Module as Synology
+    from certpilot.testing import make_test_bundle
+
+    nas, other = make_test_bundle(("nas.example.org",)), make_test_bundle(("nas.example.org",))
+    work_dir = get_settings().data_dir / "module" / "target" / "7"
+    module = Synology(Synology.Config(host="127.0.0.1", password="x"), ModuleContext("NAS", work_dir))
+    module.trust_fingerprint(nas.fingerprint_sha256)
+    _setup(db)
+    content = backup.create(db)
+    db.close()
+
+    # Frische Datenablage (z. B. neuer Server), dann einspielen
+    fresh_data = tmp_path / "frisch"
+    fresh_data.mkdir(mode=0o700)
+    monkeypatch.setenv("CERTPILOT_DATA_DIR", str(fresh_data))
+    get_settings.cache_clear()
+    backup.restore(engine, backup.read(content))
+    restored = Synology(module.config, ModuleContext("NAS", fresh_data / "module" / "target" / "7"))
+    assert restored.trusted_fingerprints() == {nas.fingerprint_sha256}
+
+    # Nur die Prüfung des NAS-Zertifikats ist hier gefragt, nicht die Anmeldung an der DSM-API.
+    monkeypatch.setattr(DsmClient, "_login", lambda self, *args: None)
+    for bundle, accepted in ((nas, True), (other, False)):
+        folder = tmp_path / ("ok" if accepted else "fremd")
+        folder.mkdir()
+        server = _HoldingTlsServer(bundle, folder)
+        try:
+            client = DsmClient("127.0.0.1", server.port, "u", "p", trusted=restored.trusted_fingerprints())
+            if accepted:
+                client._connect().close()
+                assert client.trust == "bekannter Fingerprint"
+            else:
+                with pytest.raises(DsmError, match="hat sich geändert"):
+                    client._connect()
+        finally:
+            server.close()
+
+
+class _HoldingTlsServer:
+    """TLS-Server, der die Verbindung offen hält, bis der Client sie schließt (wie eine NAS)."""
+
+    def __init__(self, bundle, folder):
+        import socket
+        import ssl
+        import threading
+
+        (folder / "c.pem").write_text(bundle.fullchain_pem)
+        (folder / "k.pem").write_text(bundle.key_pem)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(folder / "c.pem", folder / "k.pem")
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(5)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+
+        def serve():
+            while not self._stop.is_set():
+                try:
+                    conn, _ = self._sock.accept()
+                except OSError:
+                    continue
+                try:
+                    conn.settimeout(2)
+                    with context.wrap_socket(conn, server_side=True) as tls:
+                        while tls.recv(1024):
+                            pass
+                except OSError:
+                    pass
+
+        self._thread = threading.Thread(target=serve, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=3)
+        self._sock.close()

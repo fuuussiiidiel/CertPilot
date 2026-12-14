@@ -38,6 +38,8 @@ class User(Base):
     totp_last_step: Mapped[int | None] = mapped_column(Integer)  # gegen Wiederverwendung eines Codes
     # Wiederherstellungscodes, nur als Argon2-Hash
     recovery_codes: Mapped[list] = mapped_column(JSON, default=list)
+    # Wird bei jeder Änderung der Codes erhöht (Einmalverwendung auch bei gleichzeitigen Anfragen)
+    recovery_version: Mapped[int] = mapped_column(Integer, default=0)
 
     @property
     def two_factor(self) -> bool:
@@ -69,6 +71,9 @@ class LoginSession(Base):
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # True: mit bestandenem zweitem Faktor entstanden. Hat der Benutzer die
+    # Zwei-Faktor-Anmeldung eingerichtet, gilt nur eine solche Sitzung.
+    second_factor: Mapped[bool] = mapped_column(Boolean, default=False)
 
     user: Mapped[User] = relationship(back_populates="sessions")
 

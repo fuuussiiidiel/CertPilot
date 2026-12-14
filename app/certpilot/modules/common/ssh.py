@@ -14,6 +14,7 @@ anderen Schlüssel abgelehnt.
 
 import io
 import posixpath
+import secrets
 import shlex
 import socket
 import stat
@@ -21,8 +22,13 @@ from pathlib import Path
 from typing import Protocol
 
 import paramiko
+from paramiko.sftp import CMD_HANDLE, CMD_OPEN, SFTP_FLAG_CREATE, SFTP_FLAG_EXCL, SFTP_FLAG_WRITE
+from paramiko.sftp_attr import SFTPAttributes
+from paramiko.sftp_file import SFTPFile
 
 CONNECT_TIMEOUT = 15
+# Rechte einer temporären Datei, bis Inhalt, Gruppe und endgültige Rechte stehen
+PRIVATE_MODE = 0o600
 COMMAND_TIMEOUT = 120
 # Normale Benutzer haben per SSH oft kein /usr/sbin im Suchpfad (Debian), dort liegen aber
 # apache2ctl, nginx, postfix … Deshalb wird der Suchpfad vor jedem Befehl ergänzt.
@@ -41,7 +47,7 @@ class RemoteHost(Protocol):
         """(Inhalt, Rechte) oder None, wenn die Datei nicht existiert."""
 
     def write_file(self, path: str, data: bytes, mode: int, group: str = "") -> None:
-        """Schreibt atomar: temporäre Datei, Rechte/Gruppe setzen, dann umbenennen."""
+        """Schreibt atomar: temporäre Datei (exklusiv, Rechte 600), Inhalt, Gruppe/Rechte, dann umbenennen."""
 
     def remove(self, path: str) -> None: ...
 
@@ -92,21 +98,53 @@ class SshHost:
             raise RemoteError(f"Keine Leserechte für {path}.") from None
 
     def write_file(self, path: str, data: bytes, mode: int, group: str = "") -> None:
-        tmp = posixpath.join(posixpath.dirname(path), f".{posixpath.basename(path)}.certpilot-neu")
+        """Schreibt atomar und ohne Zeitfenster mit zu weiten Rechten.
+
+        1. temporäre Datei mit zufälligem Namen im Zielordner exklusiv anlegen
+           (O_CREAT|O_EXCL: eine vorhandene Datei oder ein Symlink mit dem Namen
+           lässt das Anlegen scheitern), Rechte 600 schon beim Anlegen
+        2. Rechte über das offene Handle nochmals auf 600 setzen (falls der
+           Server die Rechte beim Anlegen ignoriert), erst dann den Inhalt schreiben
+        3. Gruppe setzen (chgrp -h: folgt keinem Symlink), endgültige Rechte über das Handle
+        4. umbenennen (atomar); bei jedem Fehler die temporäre Datei entfernen
+        """
+        folder = posixpath.dirname(path)
+        tmp = posixpath.join(folder, f".{posixpath.basename(path)}.certpilot-{secrets.token_hex(8)}")
+        created = False
         try:
-            with self._sftp.open(tmp, "wb") as f:
+            try:
+                handle = self._open_new(tmp)
+            except FileExistsError as exc:
+                raise RemoteError(f"Temporäre Datei konnte nicht exklusiv angelegt werden (Name existiert "
+                                  f"schon oder Fehler des Servers: {exc}). Nichts geschrieben.") from None
+            created = True
+            with handle as f:
+                f.chmod(PRIVATE_MODE)
                 f.write(data)
-            self._sftp.chmod(tmp, mode)
-            if group:
-                code, out = self.run(f"chgrp -- {shlex.quote(group)} {shlex.quote(tmp)}")
-                if code != 0:
-                    self._sftp.remove(tmp)
-                    raise RemoteError(f"Gruppe {group} konnte nicht gesetzt werden: {out}")
+                f.flush()
+                if group:
+                    code, out = self.run(f"chgrp -h -- {shlex.quote(group)} {shlex.quote(tmp)}")
+                    if code != 0:
+                        raise RemoteError(f"Gruppe {group} konnte nicht gesetzt werden: {out}")
+                f.chmod(mode)
             self._sftp.posix_rename(tmp, path)
+            created = False
         except FileNotFoundError:
-            raise RemoteError(f"Ordner {posixpath.dirname(path)} existiert nicht.") from None
+            raise RemoteError(f"Ordner {folder} existiert nicht.") from None
         except PermissionError:
-            raise RemoteError(f"Keine Schreibrechte für {posixpath.dirname(path)}.") from None
+            raise RemoteError(f"Keine Schreibrechte für {folder}.") from None
+        except (OSError, paramiko.SSHException) as exc:
+            raise RemoteError(f"{path} konnte nicht geschrieben werden: {exc}") from None
+        finally:
+            if created:
+                try:
+                    self._sftp.remove(tmp)
+                except (OSError, paramiko.SSHException):
+                    pass
+
+    def _open_new(self, path: str):
+        """Legt eine Datei exklusiv mit Rechten 600 an und gibt das Handle zurück (siehe open_exclusive)."""
+        return open_exclusive(self._sftp, path, PRIVATE_MODE)
 
     def remove(self, path: str) -> None:
         try:
@@ -215,6 +253,29 @@ def open_client(host: str, port: int, username: str, known_hosts: Path, learn_ho
         known_hosts.chmod(0o600)
         new_key = True
     return client, fingerprint, new_key
+
+
+def open_exclusive(sftp: paramiko.SFTPClient, path: str, mode: int) -> SFTPFile:
+    """SFTP-open mit O_CREAT|O_EXCL und Rechten schon beim Anlegen.
+
+    Paramikos sftp.open("x") schickt keine Rechte mit; dann legt der Server die
+    Datei mit seiner umask an (oft 644). Hier steht der Modus im OPEN-Paket,
+    wie bei open(path, O_CREAT|O_EXCL, 0600). Existiert der Name schon (auch als
+    Symlink), meldet der Server einen Fehler.
+    """
+    attrs = SFTPAttributes()
+    attrs.st_mode = mode
+    try:
+        kind, msg = sftp._request(CMD_OPEN, sftp._adjust_cwd(path),
+                                  SFTP_FLAG_WRITE | SFTP_FLAG_CREATE | SFTP_FLAG_EXCL, attrs)
+    except OSError as exc:
+        # OpenSSH meldet „existiert schon“ als allgemeinen Fehler (SSH_FX_FAILURE).
+        if isinstance(exc, (FileNotFoundError, PermissionError)):
+            raise
+        raise FileExistsError(f"{path}: {exc}") from exc
+    if kind != CMD_HANDLE:
+        raise paramiko.SSHException("SFTP: keine Antwort mit Handle")
+    return SFTPFile(sftp, msg.get_binary(), "wb", -1)
 
 
 def _host_path(path: Path) -> str:

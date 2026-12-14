@@ -2,10 +2,15 @@
 
 - Geheimnis verschlüsselt gespeichert (SecretBox), QR-Code lokal erzeugt
 - jeder Code nur einmal (gespeicherter Zeitschritt), Toleranz ±30 Sekunden
+- Einmalverwendung atomar: der Verbrauch ist ein bedingtes UPDATE in der Datenbank
+  (Zeitschritt nur größer, Wiederherstellungscodes nur bei unveränderter Version),
+  damit gleichzeitige Anfragen denselben Code nicht zweimal durchbringen
 - 10 Wiederherstellungscodes, nur als Argon2-Hash gespeichert, je einmal verwendbar
 - Pflicht über die Einstellung „Zwei-Faktor-Anmeldung“ (für alle oder nur Administratoren)
 - Anmeldung in zwei Schritten: nach dem Passwort ein Zwischenschritt (AuthChallenge,
-  5 Minuten, 5 Versuche), erst nach dem Code entsteht die Sitzung
+  5 Minuten, 5 Versuche, atomar gezählt), erst nach dem Code entsteht die Sitzung
+  (mit second_factor=True). Der Zwischenschritt wird beim Abschluss atomar
+  gelöscht, er ergibt höchstens eine Sitzung.
 """
 
 import hashlib
@@ -13,7 +18,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import delete
+from sqlalchemy import delete, or_, update
 from sqlalchemy.orm import Session
 
 from certpilot.core import app_settings, totp
@@ -71,6 +76,7 @@ def new_recovery_codes(user: User) -> list[str]:
     codes = ["".join(secrets.choice(_ALPHABET) for _ in range(4)) + "-"
              + "".join(secrets.choice(_ALPHABET) for _ in range(4)) for _ in range(RECOVERY_COUNT)]
     user.recovery_codes = [hash_password(code) for code in codes]
+    user.recovery_version = (user.recovery_version or 0) + 1
     return codes
 
 
@@ -78,24 +84,55 @@ def disable(db: Session, user: User, reason: str, by: str) -> None:
     user.totp_secret_enc = user.totp_pending_enc = None
     user.totp_enabled_at = user.totp_last_step = None
     user.recovery_codes = []
+    user.recovery_version = (user.recovery_version or 0) + 1
     record_event(db, "konto", "2fa_entfernt", True, reason, by)
 
 
 # --- Prüfung ----------------------------------------------------------------
 
-def verify(user: User, box: SecretBox, code: str) -> str | None:
-    """Code oder Wiederherstellungscode prüfen. Rückgabe: "totp", "recovery" oder None."""
+def _consume_step(db: Session, user: User, step: int) -> bool:
+    """Zeitschritt verbrauchen, nur wenn er neuer ist als der zuletzt benutzte (ein bedingtes UPDATE).
+
+    Bei PostgreSQL wartet eine gleichzeitige zweite Anfrage auf die Sperre der
+    Zeile und prüft die Bedingung danach erneut; sie ändert dann nichts.
+    """
+    result = db.execute(
+        update(User)
+        .where(User.id == user.id, or_(User.totp_last_step.is_(None), User.totp_last_step < step))
+        .values(totp_last_step=step)
+        .execution_options(synchronize_session=False))
+    db.refresh(user, ["totp_last_step"])
+    return result.rowcount == 1
+
+
+def _consume_recovery(db: Session, user: User, index: int, version: int, codes: list) -> bool:
+    """Wiederherstellungscode streichen, nur wenn die Codes seit dem Lesen unverändert sind."""
+    remaining = [h for i, h in enumerate(codes) if i != index]
+    result = db.execute(
+        update(User)
+        .where(User.id == user.id, User.recovery_version == version)
+        .values(recovery_codes=remaining, recovery_version=version + 1)
+        .execution_options(synchronize_session=False))
+    db.refresh(user, ["recovery_codes", "recovery_version"])
+    return result.rowcount == 1
+
+
+def verify(db: Session, user: User, box: SecretBox, code: str) -> str | None:
+    """Code oder Wiederherstellungscode prüfen und verbrauchen. Rückgabe: "totp", "recovery" oder None.
+
+    Der Verbrauch steht danach in der offenen Transaktion; der Aufrufer schreibt
+    sie fest (commit). Bis dahin hält PostgreSQL die Zeile gesperrt.
+    """
     if user.totp_secret_enc:
         step = totp.matching_step(box.decrypt(user.totp_secret_enc), code)
-        if step is not None and step > (user.totp_last_step if user.totp_last_step is not None else -1):
-            user.totp_last_step = step
+        if step is not None and _consume_step(db, user, step):
             return "totp"
     cleaned = code.strip().lower()
     if len(cleaned) == 9 and cleaned[4] == "-":
-        for index, hashed in enumerate(user.recovery_codes or []):
+        version, codes = user.recovery_version or 0, list(user.recovery_codes or [])
+        for index, hashed in enumerate(codes):
             if verify_password(hashed, cleaned):
-                user.recovery_codes = [h for i, h in enumerate(user.recovery_codes) if i != index]
-                return "recovery"
+                return "recovery" if _consume_recovery(db, user, index, version, codes) else None
     return None
 
 
@@ -124,3 +161,22 @@ def challenge_user(db: Session, token: str) -> tuple[AuthChallenge, User] | None
         return None
     user = db.get(User, item.user_id)
     return (item, user) if user is not None else None
+
+
+def reserve_attempt(db: Session, challenge: AuthChallenge) -> bool:
+    """Einen Versuch verbrauchen, bevor der Code geprüft wird (atomar, auch bei gleichzeitigen Anfragen)."""
+    result = db.execute(
+        update(AuthChallenge)
+        .where(AuthChallenge.token_hash == challenge.token_hash, AuthChallenge.attempts < CHALLENGE_ATTEMPTS,
+               AuthChallenge.expires_at > utcnow())
+        .values(attempts=AuthChallenge.attempts + 1)
+        .execution_options(synchronize_session=False))
+    return result.rowcount == 1
+
+
+def finish_challenge(db: Session, challenge: AuthChallenge) -> bool:
+    """Zwischenschritt abschließen. False, wenn eine gleichzeitige Anfrage ihn schon verbraucht hat."""
+    result = db.execute(delete(AuthChallenge).where(AuthChallenge.token_hash == challenge.token_hash)
+                        .execution_options(synchronize_session=False))
+    db.expunge(challenge)
+    return result.rowcount == 1

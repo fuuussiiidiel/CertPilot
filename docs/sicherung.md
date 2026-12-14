@@ -10,8 +10,9 @@ landen in `/home/certpilot/backups/` und sollten von dort regelmäßig auf ein
 anderes System kopiert werden.
 
 > **Wichtig:** Zugangsdaten und private Schlüssel sind in der Datenbank mit dem
-> Hauptschlüssel `CERTPILOT_SECRET_KEY` aus der `.env` verschlüsselt. Ohne ihn
-> ist keine Sicherung mehr brauchbar. Den Hauptschlüssel deshalb zusätzlich
+> Hauptschlüssel `CERTPILOT_SECRET_KEY` aus der `.env` verschlüsselt, ebenso
+> die Dateien aus `data/` in der Sicherung (ACME-Kontoschlüssel, gelerntes
+> Vertrauen der Ziele). Ohne ihn ist keine Sicherung mehr brauchbar. Den Hauptschlüssel deshalb zusätzlich
 > getrennt aufbewahren (z. B. im Passwortmanager) und Sicherungen nur an einem
 > geschützten Ort ablegen.
 
@@ -40,8 +41,8 @@ docker compose -f /home/certpilot/docker-compose.yml exec app certpilot sicherun
 | Benutzer | mit Rollen, Passwort-Hashes und Zwei-Faktor-Geheimnissen (verschlüsselt) |
 | Einstellungen | auch E-Mail-Einstellungen (SMTP-Passwort verschlüsselt) und der SSH-Schlüssel von CertPilot (verschlüsselt) |
 | Protokoll | alle Ereignisse |
-| ACME-Konto | aus `data/lego/accounts` |
-| Gelernte SSH-Server-Schlüssel | die `known_hosts` der Ziele aus `data/module` |
+| ACME-Konto | aus `data/lego/accounts`, samt privatem Kontoschlüssel (verschlüsselt) |
+| Gelerntes Vertrauen der Ziele | die `known_hosts` (SSH-Server-Schlüssel) und `tls_fingerprints.json` (z. B. Zertifikat der Synology-NAS) aus `data/module/<art>/<nummer>/` (verschlüsselt) |
 
 | Nicht enthalten | Warum |
 |---|---|
@@ -58,12 +59,35 @@ zcat /home/certpilot/backups/DATEI.json.gz | python3 -m json.tool | less
 ```
 
 Unter Windows öffnet z. B. 7-Zip die Datei; darin liegt eine JSON-Datei mit
-einem Abschnitt je Tabelle (`tables`) und den Dateien aus `data/` (`files`,
-Base64). Geheime Werte stehen dort nur verschlüsselt (`v1:…`).
+einem Abschnitt je Tabelle (`tables`) und den Dateien aus `data/`
+(`files_encrypted`, je Datei verschlüsselt). Geheime Werte und alle Dateien
+stehen dort nur verschlüsselt (`v1:…`). Lesbar sind Tabellenwerte wie Namen,
+Domains, Zertifikate (öffentlich), Protokoll und Passwort-Hashes. Sicherungen
+deshalb trotzdem nur an geschützten Orten ablegen.
+
+### Sicherungen aus 0.21.0 und älter
+
+Bis Version 0.21.0 (Format 1) standen die Dateien aus `data/` nur
+Base64-kodiert in der Sicherung, darunter der **private Schlüssel des
+ACME-Kontos**. Solche Sicherungen lassen sich weiter einspielen, damit eine
+alte Sicherung im Notfall nicht wertlos ist; der Befehl weist dann darauf hin.
+
+Nach dem Update auf 0.22.0:
+
+1. Unter **Sicherung** eine neue Sicherung anlegen (Format 2).
+2. Alte Sicherungen löschen, auch Kopien auf anderen Systemen.
+3. Wer nicht ausschließen kann, dass eine alte Sicherung in fremde Hände
+   gelangt ist: das ACME-Konto ist dann bekannt. Bei Let's Encrypt lässt sich
+   damit nur im Namen des Kontos handeln (z. B. Zertifikate widerrufen), keine
+   Zertifikate für fremde Domains ausstellen. Zur Sicherheit `data/lego/accounts`
+   löschen; CertPilot legt bei der nächsten Ausstellung ein neues Konto an.
 
 ## Sicherung von CertPilot einspielen
 
 Ersetzt **alle** Daten durch die Sicherung, auch Benutzer und Passwörter.
+Vorher prüft CertPilot, ohne etwas zu ändern, ob der Hauptschlüssel passt und
+sich alle Dateien der Sicherung entschlüsseln lassen. Schlägt das fehl, bleibt
+alles, wie es war.
 
 1. Die Datei muss in `/home/certpilot/backups/` liegen. Sicherungen von
    CertPilot liegen schon dort. Eine heruntergeladene Datei dorthin kopieren

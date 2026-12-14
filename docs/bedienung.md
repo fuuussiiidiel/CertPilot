@@ -98,9 +98,15 @@ Unter **Systemstatus** zeigt die Startseite, ob alle Grundvoraussetzungen erfül
 Schlägt eine Prüfung fehl, steht der Grund in der Spalte „Details“. Hilfe
 dazu: [Installation – Fehlerbehebung](installation.md#fehlerbehebung).
 
-Dieselben Informationen gibt es ohne Anmeldung maschinenlesbar unter
-`/health` (HTTP 200, wenn alles in Ordnung ist, sonst HTTP 503). Docker nutzt
-das für den Container-Status „healthy“/„unhealthy“.
+Ohne Anmeldung antwortet `/health` nur mit `{"status": "ok"}` (HTTP 200)
+oder `{"status": "fehler"}` (HTTP 503), ohne Einzelheiten. Docker nutzt das
+für den Container-Status „healthy“/„unhealthy“. Das Ergebnis wird 15 Sekunden
+zwischengespeichert. Welche Prüfung fehlschlägt, steht angemeldet auf der
+Übersicht oder auf dem Docker-Host:
+
+```sh
+docker compose -f /home/certpilot/docker-compose.yml exec app python -c "from certpilot.core import status; [print(c.ok, c.name, c.detail) for c in status.run_default_checks()]"
+```
 
 ## Zertifikate
 
@@ -352,6 +358,25 @@ Benutzername, Anzeigename, E-Mail-Adresse, Rolle und ein erstes Passwort.
 | Bediener | Zertifikate, Ziele, DNS-Zugänge und Zuweisungen anlegen, ändern, verteilen; Zertifikate mit Schlüssel herunterladen |
 | Nur lesen | alles ansehen, nichts ändern; kein Herunterladen privater Schlüssel |
 
+**Reichweite der Rolle „Bediener“.** Bediener ist eine Rolle für
+Infrastruktur-Verantwortliche, keine eingeschränkte Hilfsrolle. Wer Bediener
+ist, kann:
+
+- private Schlüssel aller Zertifikate herunterladen,
+- Ziele umkonfigurieren, also auch Adresse und Pfade eines Ziels ändern
+  und Zertifikate samt Schlüssel dorthin verteilen,
+- bei SSH-Zielen eigene Befehle eintragen (Prüf- und Neuladebefehl beim
+  Linux-Server). Sie laufen mit dem gemeinsamen SSH-Schlüssel von CertPilot
+  als der Benutzer, mit dem CertPilot sich anmeldet; mit sudo nur, soweit die
+  sudo-Regel auf dem Server den Befehl erlaubt. Meldet sich CertPilot als
+  root an, laufen sie als root. Der SSH-Schlüssel gilt für alle SSH-Ziele.
+
+Den privaten SSH-Schlüssel selbst, Benutzer, Einstellungen und Sicherungen
+sieht und ändert nur ein Administrator. Bediener deshalb nur Personen geben,
+denen man auch die Zielserver anvertraut. Auf den Zielservern begrenzen ein
+eigener Benutzer ohne root und eine enge sudo-Regel (wie vom
+Einrichtungsskript erzeugt) die Reichweite.
+
 Weitere Aktionen je Benutzer: bearbeiten (Rolle, Profil, **deaktivieren**),
 Passwort neu setzen (hebt eine Sperre auf und beendet die Sitzungen),
 entsperren, Zwei-Faktor-Anmeldung zurücksetzen (z. B. Handy verloren),
@@ -375,6 +400,10 @@ Unter **Mein Konto** (Benutzermenü unten links):
   anstelle des Codes aus der App. Neue Codes lassen sich mit einem Code aus der
   App erzeugen (die alten werden dabei ungültig). Abschalten geht mit dem
   Passwort, außer die Zwei-Faktor-Anmeldung ist Pflicht.
+  Beim Einrichten beendet CertPilot alle anderen Sitzungen des Kontos (auch
+  auf anderen Geräten), weil sie nur mit dem Passwort entstanden sind; die
+  eigene Sitzung bleibt angemeldet. Danach gilt eine Sitzung nur, wenn bei
+  ihrer Anmeldung der Code eingegeben wurde.
 - **Profil:** Anzeigename und E-Mail-Adresse.
 - **Passwort ändern:** aktuelles und zweimal das neue Passwort (mindestens 12
   Zeichen). Danach werden **alle Sitzungen** dieses Benutzers beendet, auch auf

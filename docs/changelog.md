@@ -3,6 +3,27 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.22.0] – 2026-12-14
+
+Sicherheitsüberarbeitung nach einem Code-Review.
+
+### Sicherheit
+- **Sitzungen und Zwei-Faktor-Anmeldung:** Jede Sitzung merkt sich, ob bei ihrer Anmeldung der zweite Faktor bestanden wurde. Für Benutzer mit Zwei-Faktor-Anmeldung gilt nur noch eine solche Sitzung. Beim Einrichten der Zwei-Faktor-Anmeldung werden alle anderen Sitzungen beendet und die eigene erneuert. Vorher blieb eine nur mit Passwort entstandene Sitzung gültig und bekam nach dem Einrichten (auch bei Pflicht-2FA) wieder Zugriff. Wer die Zwei-Faktor-Anmeldung nutzt, meldet sich nach dem Update einmal neu an.
+- **Begonnene Anmeldungen werden verworfen** bei eigenem Passwortwechsel, Passwortreset (Oberfläche und Kommandozeile), Deaktivieren und Zurücksetzen der Zwei-Faktor-Anmeldung (Oberfläche und Kommandozeile). Vorher ließ sich eine mit dem alten Passwort begonnene Anmeldung noch bis zu 5 Minuten mit einem Code abschließen.
+- **Codes wirklich nur einmal:** Verbrauch von TOTP-Code und Wiederherstellungscode, Zählung der Versuche und Abschluss des Zwischenschritts sind jetzt atomar in der Datenbank. Gleichzeitige Anfragen können denselben Code nicht mehr zweimal verwenden, Fehlversuche gehen nicht mehr verloren. Getestet auch mit parallelen Anfragen gegen PostgreSQL.
+- **Sicherung:** Die Dateien aus `data/` (privater Schlüssel des ACME-Kontos, gelerntes Vertrauen der Ziele) werden in der Sicherung mit dem Hauptschlüssel verschlüsselt (Sicherungsformat 2). Bisher standen sie nur Base64-kodiert darin. Vor dem Einspielen werden Hauptschlüssel und alle Dateien probeweise entschlüsselt, bevor etwas gelöscht wird. **Nach dem Update eine neue Sicherung anlegen und alte Sicherungen löschen** (siehe Sicherung → „Sicherungen aus 0.21.0 und älter“). Alte Sicherungen lassen sich weiter einspielen, mit Hinweis.
+- **SSH-Upload:** Dateien werden auf dem Ziel unter einem zufälligen Namen exklusiv und gleich mit Rechten 600 angelegt, erst dann beschrieben, Gruppe und endgültige Rechte gesetzt und atomar umbenannt. Vorhandene Dateien oder Symlinks mit dem temporären Namen werden nie benutzt; bei Fehlern wird die temporäre Datei entfernt. Vorher konnte ein privater Schlüssel je nach umask kurz für andere lesbar sein.
+- **Healthcheck:** `/health` antwortet ohne Anmeldung nur noch mit „ok“ oder „fehler“ (HTTP 200/503), ohne Prüfungsdetails, Versionen oder Fehlermeldungen, und führt die Prüfungen höchstens alle 15 Sekunden aus. Die Einzelheiten stehen angemeldet auf der Übersicht.
+- Lokales Schreiben privater Dateien (`write_private`) legt die temporäre Datei exklusiv an und folgt keinem Symlink.
+
+### Neu
+- Die Sicherung enthält auch die gelernten TLS-Fingerprints der Ziele (`tls_fingerprints.json`, z. B. Synology). Nach einer Wiederherstellung bleibt das Vertrauen in selbstsignierte NAS-Zertifikate erhalten. Dateiauswahl und Wiederherstellung sind auf ACME-Konto und Vertrauensdateien der Ziele begrenzt.
+
+### Geändert
+- Doku: Reichweite der Rolle „Bediener“ (private Schlüssel, Ziele, eigene SSH-Befehle mit dem gemeinsamen SSH-Schlüssel) beschrieben.
+- Das Einrichtungsskript liest die Prüfergebnisse im Container statt über `/health`.
+- Datenbank: Migration 0009 (`login_sessions.second_factor`, `users.recovery_version`).
+
 ## [0.21.0] – 2026-12-14
 
 ### Neu

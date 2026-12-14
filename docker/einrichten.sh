@@ -473,17 +473,21 @@ if [ "$CONTAINERS_UP" = 1 ]; then
   printf '  Warte auf CertPilot '
   health=""
   for _ in $(seq 1 60); do
+    # Erst muss die Oberfläche antworten (/health zeigt ohne Anmeldung nur ok/fehler),
+    # dann liefern die Prüfungen im Container die Einzelheiten.
     health=$(dc exec -T app python -c "
-import json, ssl, urllib.request, urllib.error
+import ssl, urllib.request, urllib.error
+from certpilot import __version__
+from certpilot.core import status
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 try:
-    body = urllib.request.urlopen('https://127.0.0.1:8443/health', timeout=4, context=ctx).read()
-except urllib.error.HTTPError as exc:
-    body = exc.read()
-data = json.loads(body)
-print(data['status'], data['version'])
-for c in data['checks']:
-    print('OK' if c['ok'] else 'FEHLER', c['name'] + ': ' + c['detail'], sep='|')
+    urllib.request.urlopen('https://127.0.0.1:8443/health', timeout=4, context=ctx).read()
+except urllib.error.HTTPError:
+    pass
+checks = status.run_default_checks()
+print('ok' if all(c.ok for c in checks) else 'fehler', __version__)
+for c in checks:
+    print('OK' if c.ok else 'FEHLER', c.name + ': ' + c.detail, sep='|')
 " 2>/dev/null) && break
     health=""
     printf '.'

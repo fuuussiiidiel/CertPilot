@@ -82,20 +82,14 @@ app.include_router(routes_instances.target_router)
 @app.get("/health")
 @app.get("/api/health")
 def health():
-    """Maschinenlesbarer Status für den Docker-Healthcheck (ohne Anmeldung).
+    """Status für den Docker-Healthcheck, ohne Anmeldung: nur „ok“ (HTTP 200) oder „fehler“ (HTTP 503).
 
-    HTTP 200, wenn alle Prüfungen erfolgreich sind, sonst HTTP 503.
+    Die Einzelheiten (welche Prüfung, Fehlermeldungen, Versionen) stehen nur
+    angemeldet auf der Übersicht. Das Ergebnis wird kurz zwischengespeichert,
+    damit unangemeldete Aufrufe nicht jedes Mal Datenbank und lego bemühen.
     """
-    checks = status.run_default_checks()
-    all_ok = all(c.ok for c in checks)
-    return JSONResponse(
-        status_code=200 if all_ok else 503,
-        content={
-            "status": "ok" if all_ok else "fehler",
-            "version": __version__,
-            "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail} for c in checks],
-        },
-    )
+    all_ok = all(c.ok for c in status.cached_checks())
+    return JSONResponse(status_code=200 if all_ok else 503, content={"status": "ok" if all_ok else "fehler"})
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)

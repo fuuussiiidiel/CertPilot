@@ -3,12 +3,22 @@
 Eine Sicherung ist eine mit gzip gepackte JSON-Datei mit allen Tabellen der
 Datenbank (außer Sitzungen und Anmelde-Zwischenschritten), der Schema-Version
 und wenigen Dateien aus /data, die sich nicht aus der Datenbank neu erzeugen
-lassen: das ACME-Konto von lego und die gelernten SSH-Server-Schlüssel.
+lassen: das ACME-Konto von lego (mit privatem Kontoschlüssel), die gelernten
+SSH-Server-Schlüssel (known_hosts) und die gelernten TLS-Fingerprints
+(tls_fingerprints.json, z. B. Synology).
 
 Zugangsdaten und private Schlüssel stehen darin so verschlüsselt wie in der
-Datenbank. Zum Einspielen braucht es deshalb denselben Hauptschlüssel
-(CERTPILOT_SECRET_KEY). Damit das vorher auffällt, enthält die Sicherung einen
-mit dem Hauptschlüssel verschlüsselten Prüfwert.
+Datenbank. Die Dateien aus /data werden seit Format 2 vollständig mit dem
+Hauptschlüssel verschlüsselt (AES-256-GCM wie in der Datenbank). Zum
+Einspielen braucht es deshalb denselben Hauptschlüssel (CERTPILOT_SECRET_KEY).
+Damit das vorher auffällt, enthält die Sicherung einen mit dem Hauptschlüssel
+verschlüsselten Prüfwert; außerdem werden vor jeder Änderung alle Dateien
+probeweise entschlüsselt.
+
+Format 1 (bis 0.21.0) enthielt die Dateien nur Base64-kodiert, also auch den
+ACME-Kontoschlüssel lesbar. Solche Sicherungen lassen sich weiter einspielen
+(sonst wäre eine alte Sicherung im Notfall wertlos); dabei erscheint ein
+Hinweis, danach eine neue Sicherung zu erstellen und die alten zu löschen.
 
 Die Sicherung hängt nicht von PostgreSQL-Werkzeugen ab (pg_dump im Container
 müsste zur Serverversion passen) und lässt sich auch in eine neuere
@@ -42,7 +52,10 @@ from certpilot.modules.common.files import write_private
 from certpilot.settings import get_settings
 
 FORMAT = "certpilot-sicherung"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+# Dateien aus /data, die in eine Sicherung gehören (relativ zu /data). Nur diese
+# werden gesichert und beim Einspielen geschrieben.
+TRUST_FILES = ("known_hosts", "tls_fingerprints.json")
 # Kurzlebiges, das nach einer Wiederherstellung ohnehin ungültig ist
 SKIP_TABLES = {"login_sessions", "auth_challenges"}
 KEY_CHECK = "certpilot-sicherung"
@@ -84,17 +97,33 @@ def _decode(value):
 
 # --- Dateien aus /data --------------------------------------------------------------
 
+def allowed_file(relative: str) -> bool:
+    """Gehört diese Datei (Pfad relativ zu /data) in eine Sicherung?
+
+    lego/accounts/… (ACME-Konto) und module/<art>/<id>/known_hosts bzw.
+    tls_fingerprints.json (gelerntes Vertrauen der Ziele). Sonst nichts.
+    """
+    parts = Path(relative).parts
+    if any(part in ("", ".", "..") for part in parts) or Path(relative).is_absolute():
+        return False
+    if len(parts) >= 3 and parts[:2] == ("lego", "accounts"):
+        return True
+    return (len(parts) == 4 and parts[0] == "module" and parts[1] in ("target", "dns") and parts[2].isdigit()
+            and parts[3] in TRUST_FILES)
+
+
 def _data_files() -> list[Path]:
-    """ACME-Konto (lego/accounts) und gelernte SSH-Server-Schlüssel (known_hosts)."""
+    """ACME-Konto (lego/accounts) und gelerntes Vertrauen der Ziele (known_hosts, tls_fingerprints.json)."""
     data = get_settings().data_dir
     files = []
     accounts = data / "lego" / "accounts"
     if accounts.is_dir():
-        files += [p for p in accounts.rglob("*") if p.is_file()]
+        files += [p for p in accounts.rglob("*") if p.is_file() and not p.is_symlink()]
     module_dir = data / "module"
     if module_dir.is_dir():
-        files += [p for p in module_dir.rglob("known_hosts") if p.is_file()]
-    return sorted(files)
+        for name in TRUST_FILES:
+            files += [p for p in module_dir.glob(f"*/*/{name}") if p.is_file() and not p.is_symlink()]
+    return sorted(p for p in files if allowed_file(str(p.relative_to(data))))
 
 
 # --- Erstellen ----------------------------------------------------------------------
@@ -108,7 +137,12 @@ def create(db: Session) -> bytes:
         rows = db.execute(select(table)).mappings().all()
         tables[table.name] = [{key: _encode(value) for key, value in row.items()} for row in rows]
     data_dir = get_settings().data_dir
-    files = {str(p.relative_to(data_dir)): base64.b64encode(p.read_bytes()).decode() for p in _data_files()}
+    box = get_box()
+    # Jede Datei einzeln verschlüsselt; der Pfad ist an den Inhalt gebunden (steht mit im Klartext davor),
+    # damit sich Inhalte beim Einspielen nicht unbemerkt auf andere Dateien umhängen lassen.
+    files = {str(p.relative_to(data_dir)): box.encrypt(f"{p.relative_to(data_dir)}\n"
+                                                        f"{base64.b64encode(p.read_bytes()).decode()}")
+             for p in _data_files()}
     document = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
@@ -117,7 +151,7 @@ def create(db: Session) -> bytes:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "key_check": get_box().encrypt(KEY_CHECK),
         "tables": tables,
-        "files": files,
+        "files_encrypted": files,
     }
     return gzip.compress(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode())
 
@@ -201,8 +235,35 @@ def read(content: bytes) -> dict:
     return document
 
 
+def decrypt_files(document: dict) -> dict[str, bytes]:
+    """Dateien der Sicherung (Pfad relativ zu /data → Inhalt). Wirft BackupError bei falschem Schlüssel."""
+    if document.get("format_version", 1) < 2:
+        return {name: base64.b64decode(value) for name, value in (document.get("files") or {}).items()}
+    box = get_box()
+    result = {}
+    for name, value in (document.get("files_encrypted") or {}).items():
+        try:
+            path, _, encoded = box.decrypt(value).partition("\n")
+        except (DecryptionError, ValueError):
+            raise BackupError(f"Die Datei {name} in der Sicherung lässt sich nicht entschlüsseln (falscher "
+                              "Hauptschlüssel oder beschädigte Sicherung).") from None
+        if path != name:
+            raise BackupError(f"Die Datei {name} in der Sicherung ist beschädigt (Pfad passt nicht).")
+        result[name] = base64.b64decode(encoded)
+    return result
+
+
+def notes(document: dict) -> list[str]:
+    """Hinweise zur Sicherung, die das Einspielen nicht verhindern."""
+    if document.get("format_version", 1) < 2 and document.get("files"):
+        return ["Diese Sicherung stammt von CertPilot 0.21.0 oder älter. Darin steht der private Schlüssel des "
+                "ACME-Kontos unverschlüsselt. Nach dem Einspielen eine neue Sicherung erstellen und die alten "
+                "Sicherungen löschen."]
+    return []
+
+
 def check(document: dict) -> list[str]:
-    """Probleme, die das Einspielen verhindern (leer = in Ordnung)."""
+    """Probleme, die das Einspielen verhindern (leer = in Ordnung). Ändert nichts."""
     problems = []
     revision = document.get("schema_revision")
     script = ScriptDirectory.from_config(alembic_config())
@@ -218,6 +279,11 @@ def check(document: dict) -> list[str]:
         problems.append("Der Hauptschlüssel (CERTPILOT_SECRET_KEY) passt nicht zur Sicherung. Zugangsdaten und "
                         "private Schlüssel wären danach nicht lesbar. Den Hauptschlüssel der gesicherten "
                         "Installation in die .env eintragen.")
+        return problems
+    try:
+        decrypt_files(document)
+    except (BackupError, ValueError) as exc:
+        problems.append(str(exc) if isinstance(exc, BackupError) else f"Dateien der Sicherung beschädigt: {exc}")
     return problems
 
 
@@ -250,6 +316,7 @@ def restore(engine: Engine, document: dict) -> str:
     problems = check(document)
     if problems:
         raise BackupError(" ".join(problems))
+    files = decrypt_files(document)  # vor dem Löschen: ein Fehler hier lässt die Datenbank unverändert
     revision = document["schema_revision"]
     _drop_everything(engine)
     _upgrade(engine, revision)
@@ -265,19 +332,21 @@ def restore(engine: Engine, document: dict) -> str:
                 {k: _decode(v) for k, v in row.items() if k in columns} for row in rows])
         _reset_sequences(connection, meta)
     _upgrade(engine, "head")
-    _restore_files(document.get("files") or {})
+    _restore_files(files)
     _rewrite_archives(engine)
     return summary(document)
 
 
-def _restore_files(files: dict[str, str]) -> None:
+def _restore_files(files: dict[str, bytes]) -> None:
     data = get_settings().data_dir.resolve()
-    for relative, encoded in files.items():
+    for relative, content in files.items():
+        if not allowed_file(relative):
+            continue  # nur ACME-Konto und Vertrauensdateien der Ziele
         target = (data / relative).resolve()
         if data not in target.parents:
-            continue  # nur innerhalb von /data
+            continue  # nur innerhalb von /data (auch nicht über Symlinks hinaus)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_private(target, base64.b64decode(encoded))
+        write_private(target, content)
 
 
 def _rewrite_archives(engine: Engine) -> None:

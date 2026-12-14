@@ -93,6 +93,7 @@ def client(engine, monkeypatch):
 
     main.app.dependency_overrides[get_db] = _get_db
     monkeypatch.setattr(status, "run_default_checks", lambda: [CheckResult("Datenbank", True, "PostgreSQL 18 erreichbar")])
+    status.reset_cache()
     # Aufgaben (Ausstellung, Verteilung) laufen in Tests sofort und im selben Thread.
     jobs.set_runner(jobs.JobRunner(factory, synchronous=True))
     # Cookies sind "Secure" und werden nur über HTTPS gesendet.
