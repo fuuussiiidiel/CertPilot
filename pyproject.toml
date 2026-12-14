@@ -4,10 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certpilot"
-version = "0.20.1"
+version = "0.20.2"
 description = "Zentrale Verwaltung und Verteilung von TLS-Zertifikaten"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{ name = "Sebastian Stangneth" }]
 requires-python = ">=3.12"
 # Versionen bewusst fest angegeben, damit Builds reproduzierbar sind.
 # Bei Änderungen die Tabelle "Fremdkomponenten" in der README anpassen.
@@ -25,6 +27,12 @@ dependencies = [
     "paramiko==5.1.0",
     "segno==1.6.6",
 ]
+
+[project.urls]
+Homepage = "https://github.com/fuuussiiidiel/CertPilot"
+Documentation = "https://github.com/fuuussiiidiel/CertPilot/tree/main/docs"
+Issues = "https://github.com/fuuussiiidiel/CertPilot/issues"
+Changelog = "https://github.com/fuuussiiidiel/CertPilot/blob/main/docs/changelog.md"
 
 [project.scripts]
 certpilot = "certpilot.cli:main"

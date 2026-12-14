@@ -3,6 +3,16 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.20.2] – 2026-12-14
+
+### Neu
+- README: Screenshots der Oberfläche mit erfundenen Beispieldaten, Abzeichen für Tests und Lizenz.
+- Automatische Tests auf GitHub bei jedem Push: Python-Tests (auch gegen PostgreSQL 18), Bau der Oberfläche, Prüfung des Einrichtungsskripts.
+- Projektangaben (Autor, Links zu Repository, Doku, Issues, Changelog) in `pyproject.toml` und `frontend/package.json`.
+
+### Geändert
+- Dockerfile: Die README wird für die Paketangaben mit kopiert; Screenshots und `.github` gelangen nicht ins Image.
+
 ## [0.20.1] – 2026-12-14
 
 ### Geändert

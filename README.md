@@ -1,5 +1,7 @@
 # CertPilot
 
+[![Tests](https://github.com/fuuussiiidiel/CertPilot/actions/workflows/tests.yml/badge.svg)](https://github.com/fuuussiiidiel/CertPilot/actions/workflows/tests.yml) [![Lizenz: AGPL-3.0](https://img.shields.io/badge/Lizenz-AGPL--3.0-blue.svg)](LICENSE)
+
 CertPilot ist die zentrale Anlaufstelle für TLS-Zertifikate im eigenen Netz. Es
 
 - **holt** Zertifikate automatisch von Let's Encrypt (ACME, DNS-01, auch Wildcards) oder nimmt importierte Zertifikate auf,
@@ -11,6 +13,18 @@ CertPilot ist die zentrale Anlaufstelle für TLS-Zertifikate im eigenen Netz. Es
 Ziele (z. B. Apache, nginx, Securepoint UTM, Synology DSM) und DNS-Anbieter (z. B. IONOS, OVH) sind austauschbare **Module**. Ein neues Modul ist ein neuer Ordner nach Vorlage, der Kern bleibt unverändert.
 
 Domains, DNS-Anbieter, Ziele und Zugangsdaten stehen ausschließlich in der Konfiguration bzw. der Datenbank, nie im Code.
+
+## Oberfläche
+
+Die Oberfläche ist auf Deutsch. Alle Beispieldaten sind erfunden.
+
+**Übersicht:** alle Zertifikate nach Dringlichkeit, Fehler auf einen Blick, Zustand der Installation.
+
+![Übersicht](docs/bilder/uebersicht.png)
+
+| Zertifikat mit Zuweisungen | Zuweisung mit Verteilung und Prüfung | Neues Ziel: Module zur Auswahl |
+|---|---|---|
+| ![Zertifikat](docs/bilder/zertifikat.png) | ![Zuweisung](docs/bilder/zuweisung.png) | ![Ziele](docs/bilder/ziele.png) |
 
 ## Schnellstart
 

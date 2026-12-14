@@ -46,7 +46,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/tmp
 
 WORKDIR /opt/certpilot
-COPY pyproject.toml LICENSE ./
+COPY pyproject.toml LICENSE README.md ./
 COPY app ./app
 RUN pip install --no-cache-dir .
 # Dokumentation, wird in der Oberfläche unter „Hilfe“ angezeigt.
