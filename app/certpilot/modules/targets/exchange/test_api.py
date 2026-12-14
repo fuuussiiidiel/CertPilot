@@ -251,8 +251,9 @@ class FakeWin:
 
     def run(self, script):
         self.scripts.append(script)
-        if "Get-WebBinding" in script:
-            return '{"computer":"EXCHANGE","iis":"ab","user":"AD\\\\certpilot"}'
+        if "Get-CpSslHash" in script and "Get-Website" in script:
+            return ('{"computer":"EXCHANGE","iis":"ab","user":"AD\\\\certpilot","bound":['
+                    '{"site":"Default Web Site","binding":"127.0.0.1:443:","thumbprint":"cd"}]}')
         if "FromBase64String" in script:
             return '{"thumbprint":"ab"}'
         return '{"ok":true}'
@@ -377,3 +378,48 @@ def test_kein_ntlm_im_code():
     source = open(winrm.__file__, encoding="utf-8").read()
     assert 'auth="kerberos"' in source and 'encryption="always"' in source
     assert 'auth="ntlm"' not in source and 'auth="negotiate"' not in source
+
+
+def test_bindungen_werden_gelesen():
+    from certpilot.modules.targets.exchange.api import parse_bound
+
+    assert parse_bound(None) == []
+    assert parse_bound({"site": "A", "binding": ":443:", "thumbprint": "ab"}) == [("A", ":443:", "AB")]
+    assert parse_bound([{"site": "A", "binding": ":443:"}, {"thumbprint": "cd"}]) == [("", "", "CD")]
+    state = ExchangeApi(FakeWin(), FakeEx()).state()
+    assert state.bound == [("Default Web Site", "127.0.0.1:443:", "CD")]
+
+
+NETSH_DE = """
+SSL-Zertifikatbindungen:
+-------------------------
+
+    IP:Port                      : {ipport}
+    Zertifikathash               : d0a7a9f62d506bf6126b5161e84ca7868725f23b
+    Anwendungs-ID                : {{4dc3e181-e14b-4a21-b022-59fc669b0914}}
+    Zertifikatspeichername       : My
+"""
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None and not os.environ.get("CERTPILOT_REQUIRE_PWSH"),
+                    reason="PowerShell (pwsh) nicht installiert")
+def test_fingerabdruck_frisch_aus_http_sys(tmp_path):
+    """Get-CpSslHash fragt netsh je Bindung (IP, alle Adressen, SNI) und liest den Hash sprachunabhängig."""
+    from certpilot.modules.targets.exchange.api import SSL_HASH_FUNCTION
+
+    calls = tmp_path / "aufrufe.txt"
+    netsh = NETSH_DE.replace("{ipport}", "$($args[3])")
+    script = tmp_path / "t.ps1"
+    script.write_text(
+        f"function netsh {{ Add-Content -Path '{calls}' -Value ($args -join ' '); @\"\n{netsh}\n\"@ }}\n"
+        + SSL_HASH_FUNCTION
+        + "\n(Get-CpSslHash ':443:' 0), (Get-CpSslHash '*:443:' 0), (Get-CpSslHash '127.0.0.1:443:' 0),"
+          " (Get-CpSslHash '*:443:mail.example.org' 1), (Get-CpSslHash 'kaputt' 0) | ConvertTo-Json -Compress\n")
+    out = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True,
+                         text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    tp = "D0A7A9F62D506BF6126B5161E84CA7868725F23B"
+    assert json.loads(out.stdout) == [tp, tp, tp, tp, ""]
+    assert calls.read_text().split("\n")[:4] == [
+        "http show sslcert ipport=0.0.0.0:443", "http show sslcert ipport=0.0.0.0:443",
+        "http show sslcert ipport=127.0.0.1:443", "http show sslcert hostnameport=mail.example.org:443"]

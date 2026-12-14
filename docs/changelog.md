@@ -3,6 +3,12 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.26.1] – 2026-12-14
+
+### Behoben
+- **Exchange: Verteilung scheiterte immer mit „Die HTTPS-Bindung der Default Web Site zeigt noch auf …“** und sprang zurück, obwohl Exchange die Bindung umgestellt hatte. CertPilot las den Fingerabdruck über `Get-WebBinding`; das Modul WebAdministration behält ihn innerhalb einer PowerShell-Sitzung im Zwischenspeicher. Jetzt wird er bei jedem Lesen frisch aus http.sys geholt (`netsh http show sslcert`, unabhängig von der Sprache des Servers).
+- Exchange: Ein Zertifikat, das noch an irgendeiner HTTPS-Bindung hängt (z. B. der internen Bindung `127.0.0.1:443`), wird beim Aufräumen nie gelöscht. Der Verbindungstest zeigt solche weiteren Bindungen an.
+
 ## [0.26.0] – 2026-12-14
 
 Umsetzung des zweiten Prüfberichts des ISB.

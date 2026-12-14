@@ -220,6 +220,11 @@ class Module(TargetModule):
         backend = state.cert(state.backend)
         details.append("Exchange Back End (444): "
                        f"{backend.label if backend else state.backend or 'keine HTTPS-Bindung gefunden'}")
+        for site, binding, bound_tp in state.bound:
+            if (site, bound_tp) not in (("Default Web Site", state.iis), ("Exchange Back End", state.backend)):
+                cert = state.cert(bound_tp)
+                details.append(f"Weitere HTTPS-Bindung „{site}“ {binding}: {cert.label if cert else bound_tp} "
+                               "(stellt CertPilot nicht um)")
         details.append(f"{len(state.certs)} Zertifikat(e) auf dem Server:")
         for cert in state.certs:
             details.append(f"{cert.label}, gültig bis {cert.not_after}: {self._services(cert)}")
@@ -325,7 +330,7 @@ class Module(TargetModule):
         steps.append(f"bisher Exchange Back End: {backend.label if backend else state.backend or 'keine Bindung'}")
 
     def _remove_unused(self, api: ExchangeApi, state: ExState, keep: set[str], steps: list[str]) -> list[str]:
-        """Löscht CertPilot-Zertifikate, die weder an IIS gebunden noch SMTP-Standard noch in keep sind.
+        """Löscht CertPilot-Zertifikate, die an keiner HTTPS-Bindung hängen, nicht SMTP-Standard und nicht in keep sind.
 
         Die Dienstliste von Exchange taugt dafür nicht: Ein ersetztes Zertifikat
         behält dort oft „SMTP“, obwohl es nicht mehr benutzt wird. Ein Fehler beim
@@ -334,7 +339,8 @@ class Module(TargetModule):
         removed = []
         for cert in state.certs:
             if (cert.name.startswith(NAME_PREFIX) and cert.thumbprint not in keep
-                    and cert.thumbprint not in (state.iis, state.smtp, state.backend)):
+                    and cert.thumbprint not in (state.iis, state.smtp, state.backend)
+                    and cert.thumbprint not in {tp for _, _, tp in state.bound}):
                 try:
                     api.remove(cert.thumbprint)
                 except WinRmError as exc:

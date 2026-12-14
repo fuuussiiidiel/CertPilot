@@ -34,20 +34,48 @@ $ProgressPreference = 'SilentlyContinue'
 function Out-CP($o) { ConvertTo-Json -InputObject $o -Depth 6 -Compress }
 """
 
-STATE_SCRIPT = r"""
+# Fingerabdrücke der HTTPS-Bindungen werden bei jedem Aufruf frisch aus http.sys gelesen (netsh).
+# Get-WebBinding liefert certificateHash aus dem Zwischenspeicher des WebAdministration-Moduls; der
+# bleibt in einer PowerShell-Sitzung beim ersten Stand stehen, auch nachdem Exchange die Bindung
+# umgestellt hat. CertPilot hätte dann eine gelungene Umstellung für gescheitert gehalten.
+SSL_HASH_FUNCTION = r"""
+  function Get-CpSslHash([string]$info, $flags) {
+    if ($info -notmatch '^(.*):(\d+):(.*)$') { return '' }
+    $ip = $Matches[1]; $port = $Matches[2]; $name = $Matches[3]
+    if (([int]$flags -band 1) -and $name) { $out = & netsh http show sslcert "hostnameport=${name}:$port" }
+    else {
+      if (-not $ip -or $ip -eq '*') { $ip = '0.0.0.0' }
+      $out = & netsh http show sslcert "ipport=${ip}:$port"
+    }
+    $m = [regex]::Match(($out | Out-String), '\b[0-9a-fA-F]{40}\b')
+    if ($m.Success) { return $m.Value.ToUpper() }
+    return ''
+  }
+"""
+
+STATE_SCRIPT = SSL_HASH_FUNCTION + r"""
   Import-Module WebAdministration
-  $b = Get-WebBinding -Name 'Default Web Site' -Protocol https |
-       Where-Object { $_.bindingInformation -like '*:443:*' } | Select-Object -First 1
-  $iis = ''
-  if ($b) { $iis = [string]$b.certificateHash }
-  $bb = Get-WebBinding -Name 'Exchange Back End' -Protocol https -ErrorAction SilentlyContinue |
-        Where-Object { $_.bindingInformation -like '*:444:*' } | Select-Object -First 1
-  $backend = ''
-  if ($bb) { $backend = [string]$bb.certificateHash }
+  $iis = ''; $iisAny = ''; $backend = ''
+  $bound = @()
+  foreach ($site in @(Get-Website)) {
+    foreach ($b in @($site.bindings.Collection | Where-Object { $_.protocol -eq 'https' })) {
+      $info = [string]$b.bindingInformation
+      $h = Get-CpSslHash $info $b.sslFlags
+      if (-not $h) { continue }
+      $bound += @{ site = [string]$site.name; binding = $info; thumbprint = $h }
+      if ($site.name -eq 'Default Web Site' -and $info -match ':443:') {
+        # Exchange stellt die Bindung für alle Adressen um („*:443:“ bzw. „:443:“)
+        if (-not $iis -and $info -match '^(\*|):443:$') { $iis = $h }
+        if (-not $iisAny) { $iisAny = $h }
+      }
+      if (-not $backend -and $site.name -eq 'Exchange Back End' -and $info -match ':444:') { $backend = $h }
+    }
+  }
+  if (-not $iis) { $iis = $iisAny }
   $certs = @(Get-ChildItem Cert:\LocalMachine\My | ForEach-Object {
     @{ thumbprint = $_.Thumbprint.ToUpper(); name = [string]$_.FriendlyName; subject = [string]$_.Subject;
        not_after = $_.NotAfter.ToString('yyyy-MM-dd'); self_signed = ($_.Subject -eq $_.Issuer) } })
-  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis.ToUpper(); backend = $backend.ToUpper(); certs = $certs;
+  Out-CP @{ computer = [string]$env:COMPUTERNAME; iis = $iis; backend = $backend; certs = $certs; bound = $bound;
             user = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 """
 
@@ -125,9 +153,21 @@ class ExState:
     certs: list[ExCert] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # Hinweise, z. B. wenn Exchange-Antworten nicht lesbar sind
     backend: str = ""  # Thumbprint der HTTPS-Bindung von „Exchange Back End“ (Port 444)
+    bound: list[tuple[str, str, str]] = field(default_factory=list)  # alle HTTPS-Bindungen: Site, Bindung, Thumbprint
 
     def cert(self, thumbprint: str) -> ExCert | None:
         return next((c for c in self.certs if c.thumbprint == thumbprint.upper()), None)
+
+
+def parse_bound(value) -> list[tuple[str, str, str]]:
+    """HTTPS-Bindungen aller IIS-Sites (Site, Bindung, Thumbprint)."""
+    items = value if isinstance(value, list) else [value] if isinstance(value, dict) else []
+    result = []
+    for item in items:
+        if isinstance(item, dict) and item.get("thumbprint"):
+            result.append((str(item.get("site") or ""), str(item.get("binding") or ""),
+                           str(item["thumbprint"]).upper()))
+    return result
 
 
 def parse_services(value) -> list[str]:
@@ -260,7 +300,7 @@ class ExchangeApi:
         return ExState(_text(local.get("iis")).upper(),
                        _text(prop(transport, "InternalTransportCertificateThumbprint")).upper(),
                        _text(prop(imap, "X509CertificateName")), _text(prop(pop, "X509CertificateName")), certs,
-                       notes, _text(local.get("backend")).upper())
+                       notes, _text(local.get("backend")).upper(), parse_bound(local.get("bound")))
 
     def _certs(self, local: dict) -> tuple[list[ExCert], list[str]]:
         """Zertifikate aus dem Computerspeicher (WinRM), Dienste dazu von Exchange.

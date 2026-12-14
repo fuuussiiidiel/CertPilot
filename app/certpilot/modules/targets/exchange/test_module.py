@@ -34,6 +34,7 @@ class FakeExchange:
         }
         self.iis, self.smtp, self.imap, self.pop = OLD, OLD, "", ""
         self.backend = OLD
+        self.bound: list[tuple[str, str, str]] = []
         self.log: list[str] = []
         self.fail_enable = False
         self.fail_reset = False
@@ -43,7 +44,7 @@ class FakeExchange:
         self.log.append("state")
         return ExState(self.iis, self.smtp, self.imap, self.pop,
                        [ExCert(c.thumbprint, c.name, c.subject, list(c.services), c.not_after, c.self_signed)
-                        for c in self.certs.values()], backend=self.backend)
+                        for c in self.certs.values()], backend=self.backend, bound=list(self.bound))
 
     def info(self) -> dict:
         return {"fqdn": "exchange.ad.example.org", "version": "Version 15.2", "user": "AD\\certpilot",
@@ -337,3 +338,13 @@ def test_iisreset_fehler_macht_nichts_rueckgaengig(module, fake, bundle):
     result = module.deploy(bundle, assignment(restart_iis=True))
     assert result.ok and fake.iis == thumbprint(bundle)
     assert any("iisreset fehlgeschlagen" in s for s in result.details)
+
+
+def test_zertifikat_an_weiterer_bindung_wird_nie_geloescht(module, fake, bundle):
+    """Z. B. 127.0.0.1:443 der Default Web Site: Exchange stellt sie nicht um, CertPilot löscht dort nichts."""
+    fake.bound = [("Default Web Site", ":443:", OLD), ("Default Web Site", "127.0.0.1:443:", OLDER_CP)]
+    result = module.deploy(bundle, assignment(remove_old=True))
+    assert result.ok, result.message
+    assert OLDER_CP in fake.certs
+    details = module.test_connection().details
+    assert any("Weitere HTTPS-Bindung" in d and "127.0.0.1:443:" in d for d in details)

@@ -355,8 +355,9 @@ einschalten.
 
 1. Beide Sitzungen öffnen (WinRM und Exchange-PowerShell). Stand lesen:
    Zertifikate im Computerspeicher (über WinRM) mit den Diensten laut
-   Exchange, HTTPS-Bindungen von Default Web Site und Exchange Back End,
-   SMTP-Standardzertifikat, IMAP/POP-Namen.
+   Exchange, HTTPS-Bindungen aller IIS-Sites (der Fingerabdruck jeder
+   Bindung wird jedes Mal frisch aus http.sys gelesen, `netsh http show
+   sslcert`), SMTP-Standardzertifikat, IMAP/POP-Namen.
 2. Ist das Zertifikat noch nicht da (gleicher Thumbprint): als PFX mit
    zufälligem Einmalpasswort in den Computerspeicher importieren. Der
    Anzeigename ist „CertPilot <Name> bis <Datum>“. Die Zwischenzertifikate
@@ -367,7 +368,8 @@ einschalten.
    Dienste neu starten.
 5. Auf Wunsch: Bindung von „Exchange Back End“ (Port 444) umstellen.
 6. Kontrolle: Bindungen und SMTP-Standard zeigen auf das neue Zertifikat.
-7. Ältere CertPilot-Zertifikate löschen.
+7. Ältere CertPilot-Zertifikate löschen. Nie gelöscht wird ein Zertifikat,
+   das noch an irgendeiner HTTPS-Bindung hängt (z. B. `127.0.0.1:443`).
 8. Auf Wunsch: `iisreset /noforce`, warten bis IIS wieder antwortet.
 9. Prüfung per TLS, auf Wunsch per STARTTLS und am Reverse-Proxy.
 
@@ -397,6 +399,8 @@ würde. Er ändert nichts.
 | Exchange Back End (444): keine HTTPS-Bindung gefunden | Die Site heißt anders oder hat keine Bindung auf Port 444. Im IIS-Manager prüfen. |
 | Die Bindung von „Exchange Back End“ nutzt SNI | Den Haken „SNI erforderlich“ an der Bindung auf Port 444 entfernen (Exchange braucht dort kein SNI). |
 | Hinweis: Get-ExchangeCertificate liefert keine Zertifikate | Dem Konto fehlt die Rolle „Exchange Server Certificates“ (in „Server Management“ enthalten). |
+| Die HTTPS-Bindung der Default Web Site zeigt noch auf … | Bis 0.26.0 las CertPilot die Bindung aus einem Zwischenspeicher und hielt eine gelungene Umstellung für gescheitert. Ab 0.26.1 behoben. Tritt es danach noch auf: Bindungen und `netsh http show sslcert ipport=0.0.0.0:443` auf dem Server prüfen. |
+| Verbindungstest: „Weitere HTTPS-Bindung … 127.0.0.1:443“ | Exchange legt diese Bindung für interne Zugriffe an, normalerweise mit dem selbst signierten Zertifikat „Microsoft Exchange“. Exchange und CertPilot stellen sie nicht um. Hängt dort ein gekauftes oder altes Wildcard-Zertifikat, vor dessen Ablauf im IIS-Manager wieder „Microsoft Exchange“ auswählen. |
 | IIS nutzt noch … | Bindung der Default Web Site von Hand prüfen: IIS-Manager → Default Web Site → Bindungen → https. |
 | Reverse-Proxy passt nicht zum Exchange-Server | Zuweisung am Proxy verteilen und prüfen. |
 
@@ -406,4 +410,5 @@ Zum Nachvollziehen auf dem Exchange-Server (Exchange-Verwaltungsshell):
 Get-ExchangeCertificate | Format-Table Thumbprint, FriendlyName, Services, NotAfter
 (Get-TransportService $env:COMPUTERNAME).InternalTransportCertificateThumbprint
 Get-WebBinding -Name 'Default Web Site' -Protocol https
+netsh http show sslcert ipport=0.0.0.0:443
 ```
