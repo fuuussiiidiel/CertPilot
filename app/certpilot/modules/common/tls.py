@@ -16,6 +16,7 @@ import ssl
 import time
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -153,9 +154,27 @@ def fetch_certificate(host: str, port: int, servername: str | None = None, timeo
     return x509.load_der_x509_certificate(der)
 
 
+def split_address(host: str, port: int) -> tuple[str, int]:
+    """Erlaubt im Feld „Adresse“ auch eine URL oder „Name:Port“.
+
+    „https://app.example.org:8443/pfad“ wird zu („app.example.org“, 8443). Ein Port in
+    der Adresse geht vor dem Port-Feld. Reine IPv6-Adressen bleiben unverändert.
+    """
+    text = host.strip()
+    if "://" not in text and "/" not in text and text.count(":") != 1:
+        return text, port
+    parts = urlsplit(text if "://" in text else "//" + text)
+    try:
+        explicit = parts.port
+    except ValueError:
+        explicit = None
+    return (parts.hostname or text), (explicit or port)
+
+
 def check_served_certificate(host: str, port: int, expected_fingerprint: str, servername: str | None = None,
                              attempts: int = 5, delay: float = 2.0, protocol: str = "auto") -> Result:
     """Fragt mehrmals ab (ein Dienst braucht nach dem Neuladen oft einen Moment)."""
+    host, port = split_address(host, port)
     resolved = resolve_protocol(protocol, port)
     target = (f"{host}:{port}" + (f" ({LABELS[resolved]})" if resolved in LABELS else "")
               + (f" (Servername {servername})" if servername and servername != host else ""))

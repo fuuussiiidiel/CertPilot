@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.27.1] – 2026-12-15
+
+### Behoben
+- **TLS-Prüfung: „Name or service not known“, wenn im Feld „Prüfen: Adresse“ eine URL steht** (z. B. `https://app.example.org`). CertPilot nimmt jetzt aus einer URL oder aus „Name:Port“ nur den Servernamen. Ein Port in der Adresse geht vor dem Port-Feld. Gilt für alle Zielmodule.
+
 ## [0.27.0] – 2026-12-15
 
 ### Neu
