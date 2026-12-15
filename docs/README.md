@@ -30,6 +30,7 @@
 | [Securepoint UTM](module/securepoint.md) | Import per SSH, Zuweisung an Weboberfläche, Mailrelay, Reverse-Proxy …; Einrichtung des Admin-Benutzers |
 | [Synology DSM](module/synology.md) | Import über die DSM-API, Dienste umhängen (DSM-Oberfläche, FTPS …), Standardzertifikat; Einrichtung des Benutzers |
 | [Microsoft Exchange](module/exchange.md) | Import per PowerShell-Remoting (WinRM, nur Kerberos), IIS/SMTP/IMAP/POP, Vergleich mit dem Reverse-Proxy; Einrichtung des Dienstkontos |
+| [Windows-Server (Dateien)](module/windows-dateien.md) | Datei (PFX, PEM, DER/CER) per PowerShell-Remoting (WinRM, nur Kerberos) in einen beliebigen Ordner, frei wählbarer Dateiname, danach Windows-Dienst neu starten (z. B. Tomcat) |
 
 ## Funktionsweise im Überblick
 

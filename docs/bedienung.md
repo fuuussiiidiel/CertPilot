@@ -232,6 +232,12 @@ angehakt, welche Dienste das Zertifikat bekommen (IIS, SMTP, IMAP, POP), und
 ob der Reverse-Proxy davor dasselbe Zertifikat ausliefern muss. Details:
 [Microsoft Exchange](module/exchange.md).
 
+**Windows-Server (Dateien):** Gleiche Verbindung wie bei Exchange (WinRM, nur
+Kerberos). CertPilot schreibt das Zertifikat als Datei in einen frei
+wählbaren Ordner, z. B. als PFX mit festem Passwort und festem Dateinamen für
+Tomcat, und startet danach den angegebenen Windows-Dienst neu. Details:
+[Windows-Server (Dateien)](module/windows-dateien.md).
+
 ## Einstellungen
 
 | Einstellung | Bedeutung |

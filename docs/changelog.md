@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.27.0] – 2026-12-15
+
+### Neu
+- **Zielmodul „Windows-Server (Dateien)“.** Schreibt das Zertifikat per PowerShell-Remoting (WinRM, nur Kerberos, jede Nachricht verschlüsselt) als Datei in einen beliebigen Ordner auf einem Windows-Server und startet danach auf Wunsch einen Windows-Dienst neu, z. B. als PFX mit festem Passwort für Tomcat. Format (PFX, PEM, DER/CER), Zielordner und Dateiname legt jede Zuweisung fest. Fehlende Ordner legt CertPilot an. Vorhandene Dateien werden vorher gesichert und beim Rücksprung zurückgespielt. Prüfung durch Zurücklesen der Datei und auf Wunsch per TLS, nach einem Dienstneustart bis zu 2 Minuten lang. Auf dem Server wird nichts installiert. Doku: [Windows-Server (Dateien)](module/windows-dateien.md).
+
 ## [0.26.4] – 2026-12-14
 
 ### Behoben
