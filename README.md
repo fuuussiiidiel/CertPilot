@@ -10,7 +10,7 @@ CertPilot ist die zentrale Anlaufstelle für TLS-Zertifikate im eigenen Netz. Es
 - **prüft** nach jeder Verteilung per TLS-Abfrage, ob das Ziel wirklich das neue Zertifikat ausliefert,
 - **protokolliert** jede Erneuerung und Verteilung und benachrichtigt per E-Mail bei Fehlern und kurz vor Ablauf.
 
-Ziele (z. B. Apache, nginx, Securepoint UTM, Synology DSM, Microsoft Exchange) und DNS-Anbieter (z. B. IONOS, OVH) sind austauschbare **Module**. Ein neues Modul ist ein neuer Ordner nach Vorlage, der Kern bleibt unverändert.
+Ziele (z. B. Apache, nginx, Securepoint UTM, Synology DSM, Microsoft Exchange) und DNS-Anbieter (z. B. IONOS, OVH, AutoDNS) sind austauschbare **Module**. Ein neues Modul ist ein neuer Ordner nach Vorlage, der Kern bleibt unverändert.
 
 Domains, DNS-Anbieter, Ziele und Zugangsdaten stehen ausschließlich in der Konfiguration bzw. der Datenbank, nie im Code.
 

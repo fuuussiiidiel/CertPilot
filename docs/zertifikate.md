@@ -9,7 +9,8 @@ importierte (z. B. gekaufte oder von einer internen CA).
 1. Unter **Einstellungen** ist eine E-Mail-Adresse eingetragen.
 2. Unter **DNS-Zugänge** gibt es einen Zugang zu dem DNS-Anbieter, bei dem die
    Domains liegen, und **Verbindung testen** ist grün
-   (Anleitungen: [OVHcloud](dns/ovh.md), [IONOS](dns/ionos.md)).
+   (Anleitungen: [OVHcloud](dns/ovh.md), [IONOS](dns/ionos.md),
+   [AutoDNS](dns/autodns.md)).
 
 CertPilot weist Let's Encrypt über einen kurzzeitigen DNS-Eintrag
 (`_acme-challenge.<domain>`, Typ TXT) nach, dass die Domain dir gehört

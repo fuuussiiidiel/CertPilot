@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.28.0] – 2026-12-15
+
+### Neu
+- **DNS-Modul „AutoDNS (InterNetX)“** für Domains, deren DNS bei AutoDNS liegt (login.autodns.com). Let's Encrypt, auch Wildcards, über die JSON-API von AutoDNS. Der Verbindungstest sucht nur lesend die DNS-Zonen. CertPilot wartet bis zu 10 Minuten, bis alle Nameserver den TXT-Eintrag ausliefern. Doku mit Anleitung für einen eigenen API-Benutzer mit minimalen Rechten: [AutoDNS](dns/autodns.md).
+
 ## [0.27.1] – 2026-12-15
 
 ### Behoben

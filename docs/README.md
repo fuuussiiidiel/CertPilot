@@ -18,6 +18,7 @@
 |---|---|
 | [IONOS](dns/ionos.md) | API-Schlüssel erzeugen, Rechte, Fehlerbehebung |
 | [OVHcloud](dns/ovh.md) | Zugangsdaten mit minimalen Rechten erzeugen, Fehlerbehebung |
+| [AutoDNS (InterNetX)](dns/autodns.md) | API-Benutzer mit minimalen Rechten anlegen, Kontext, Fehlerbehebung |
 
 **Zielmodule**
 
