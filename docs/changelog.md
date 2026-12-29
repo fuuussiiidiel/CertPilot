@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.28.2] – 2026-12-29
+
+### Sicherheit
+- **Vite auf 8.3.8 aktualisiert** (Hinweis von Dependabot, „Network-exposed development server permits remote code execution“). Betroffen ist nur der Entwicklungsserver von Vite (`npm run dev`), den CertPilot im Betrieb nicht startet: Das Image enthält nur die fertig gebaute Oberfläche. Das Update schließt die Lücke trotzdem für alle, die an der Oberfläche entwickeln.
+
 ## [0.28.1] – 2026-12-29
 
 ### Behoben
