@@ -3,6 +3,11 @@
 Alle nennenswerten Änderungen an CertPilot. Versionen folgen dem Schema
 `Hauptversion.Nebenversion.Korrektur`.
 
+## [0.28.1] – 2026-12-29
+
+### Behoben
+- **Synology: Prüfung schlug gelegentlich mit „Sitzung ungültig (Fehlercode 119)“ fehl,** eine Prüfung von Hand kurz danach war grün. DSM verwirft ab und zu eine gerade vergebene Sitzung. CertPilot meldet sich bei „Sitzung ungültig“, „abgelaufen“ oder „durch doppelte Anmeldung beendet“ jetzt einmal neu an und wiederholt die Anfrage. Mit Zwei-Faktor-Code wartet es dafür auf den nächsten Code, weil DSM jeden Code nur einmal annimmt.
+
 ## [0.28.0] – 2026-12-15
 
 ### Neu

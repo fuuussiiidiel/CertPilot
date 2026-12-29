@@ -21,10 +21,11 @@ import json
 import secrets
 import socket
 import ssl
+import time
 import urllib.parse
 from typing import Protocol
 
-from certpilot.core.totp import TotpError, totp
+from certpilot.core.totp import PERIOD, TotpError, totp
 
 TIMEOUT = 60
 
@@ -56,8 +57,17 @@ COMMON_ERRORS = {
 }
 
 
+# Die NAS hat die Sitzung verworfen. DSM tut das gelegentlich auch mit einer gerade vergebenen Sitzung;
+# CertPilot meldet sich dann einmal neu an und wiederholt die Anfrage.
+SESSION_ERRORS = {106, 107, 119}
+
+
 class DsmError(Exception):
-    """Fehler beim Zugriff auf die NAS, mit verständlicher Meldung."""
+    """Fehler beim Zugriff auf die NAS, mit verständlicher Meldung. code: Fehlercode der NAS, falls bekannt."""
+
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 class DsmConnection(Protocol):
@@ -112,6 +122,8 @@ class DsmClient:
         self.new_fingerprint = False  # True: Fingerprint beim Verbindungstest neu übernommen
         self._sid = ""
         self._token = ""
+        self._credentials = (username, password, otp_secret)
+        self._otp_step = -1  # Zeitschritt des zuletzt benutzten TOTP-Codes (DSM nimmt einen Code nur einmal)
         self._login(username, password, otp_secret)
 
     # --- Transport ---
@@ -205,20 +217,45 @@ class DsmClient:
     def call(self, api: str, method: str, version: int, params: dict | None = None,
              errors: dict[int, str] | None = None) -> dict:
         """Ruft eine API-Methode auf (Formular per POST) und gibt „data“ zurück."""
-        fields = {"api": api, "method": method, "version": str(version)}
-        for key, value in (params or {}).items():
-            fields[key] = value if isinstance(value, str) else json.dumps(value)
-        if self._sid:
-            fields["_sid"] = self._sid
-        answer = self._send("POST", {}, urllib.parse.urlencode(fields).encode(),
-                            "application/x-www-form-urlencoded")
-        return self._data(answer, f"{api} {method}", errors or {})
+
+        def once() -> dict:
+            fields = {"api": api, "method": method, "version": str(version)}
+            for key, value in (params or {}).items():
+                fields[key] = value if isinstance(value, str) else json.dumps(value)
+            if self._sid:
+                fields["_sid"] = self._sid
+            answer = self._send("POST", {}, urllib.parse.urlencode(fields).encode(),
+                                "application/x-www-form-urlencoded")
+            return self._data(answer, f"{api} {method}", errors or {})
+
+        if api == "SYNO.API.Auth":
+            return once()
+        return self._with_session(once)
+
+    def _with_session(self, request):
+        """Führt die Anfrage aus. Verwirft die NAS die Sitzung, einmal neu anmelden und wiederholen.
+
+        Bei diesen Fehlern hat die NAS die Anfrage gar nicht ausgeführt, die
+        Wiederholung ist also auch für Import oder Dienstwechsel sicher.
+        """
+        try:
+            return request()
+        except DsmError as exc:
+            if exc.code not in SESSION_ERRORS or not self._sid:
+                raise
+        self._sid = self._token = ""
+        self._login(*self._credentials)
+        return request()
 
     @staticmethod
     def _data(answer: dict, what: str, errors: dict[int, str]) -> dict:
         if not answer.get("success"):
             code = (answer.get("error") or {}).get("code", "?")
-            raise DsmError(f"{what}: {_error_text(code, errors)}")
+            try:
+                number = int(code)
+            except (TypeError, ValueError):
+                number = None
+            raise DsmError(f"{what}: {_error_text(code, errors)}", number)
         data = answer.get("data")
         return data if isinstance(data, dict) else {}
 
@@ -228,8 +265,13 @@ class DsmClient:
         params = {"account": username, "passwd": password, "session": "CertPilot", "format": "sid",
                   "enable_syno_token": "yes"}
         if otp_secret:
+            # Ein Code gilt bei DSM nur einmal: bei erneuter Anmeldung auf den nächsten warten.
+            while int(time.time() // PERIOD) <= self._otp_step:
+                time.sleep(1)
+            now = time.time()
+            self._otp_step = int(now // PERIOD)
             try:
-                params["otp_code"] = totp(otp_secret)
+                params["otp_code"] = totp(otp_secret, at=now)
             except TotpError as exc:
                 raise DsmError(str(exc)) from None
         data = self.call("SYNO.API.Auth", "login", 7, params, LOGIN_ERRORS)
@@ -269,9 +311,13 @@ class DsmClient:
         if chain_pem.strip():
             files["inter_cert"] = ("chain.pem", chain_pem.encode())
         body, content_type = encode_multipart(fields, files)
-        query = {"api": "SYNO.Core.Certificate", "method": "import", "version": "1", "SynoToken": self._token,
-                 "_sid": self._sid}
-        data = self._data(self._send("POST", query, body, content_type), "Zertifikat importieren", {})
+
+        def once() -> dict:
+            query = {"api": "SYNO.Core.Certificate", "method": "import", "version": "1", "SynoToken": self._token,
+                     "_sid": self._sid}
+            return self._data(self._send("POST", query, body, content_type), "Zertifikat importieren", {})
+
+        data = self._with_session(once)
         cert_id = str(data.get("id", ""))
         if not cert_id:
             raise DsmError(f"Unerwartete Antwort auf den Import: {data!r}"[:300])

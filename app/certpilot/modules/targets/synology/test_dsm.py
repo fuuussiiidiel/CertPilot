@@ -52,6 +52,8 @@ class FakeDsmServer:
                 self.wfile.write(data)
 
         self.password = password
+        self.logins = 0
+        self.drop_sessions = 0  # so viele Anfragen nach einer Anmeldung mit 119 ablehnen (DSM-Aussetzer)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.handle_error = lambda request, address: None  # abgebrochene Prüf-Handshakes nicht ausgeben
         self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
@@ -64,8 +66,13 @@ class FakeDsmServer:
         if method == "login":
             if params.get("passwd") != self.password:
                 return {"success": False, "error": {"code": 400}}
-            return {"success": True, "data": {"sid": "SID1", "synotoken": "TOKEN1"}}
-        if params.get("_sid") != "SID1":
+            self.logins += 1
+            return {"success": True, "data": {"sid": f"SID{self.logins}", "synotoken": f"TOKEN{self.logins}"}}
+        if params.get("_sid") != f"SID{self.logins}":
+            return {"success": False, "error": {"code": 119}}
+        if self.drop_sessions and method != "logout":
+            self.drop_sessions -= 1
+            self.logins += 1000  # alte Sitzung gilt nicht mehr
             return {"success": False, "error": {"code": 119}}
         if method == "list":
             return {"success": True, "data": {"certificates": [{"id": "abc", "desc": "x", "services": []}]}}
@@ -156,3 +163,48 @@ def test_multipart_encoding():
     parts = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
              for p in message.get_payload()}
     assert parts == {"id": b"", "cert": b"PEM"}
+
+
+def test_verworfene_sitzung_wird_neu_angemeldet(server):
+    """DSM verwirft gelegentlich eine gerade vergebene Sitzung (Fehler 119): einmal neu anmelden, wiederholen."""
+    with client(server, trusted={server.bundle.fingerprint_sha256}) as dsm:
+        server.drop_sessions = 1
+        assert dsm.list_certs()[0]["id"] == "abc"
+        server.drop_sessions = 1
+        assert dsm.import_cert(server.bundle.key_pem, server.bundle.cert_pem, "", "x", False) == "new1"
+    methods = [r["params"]["method"] for r in server.requests]
+    assert methods == ["login", "list", "login", "list", "import", "login", "import", "logout"]
+    upload = server.requests[-2]
+    assert upload["params"]["_sid"] == f"SID{server.logins}" and upload["token"] == f"TOKEN{server.logins}"
+
+
+def test_dauerhaft_verworfene_sitzung_wird_gemeldet(server):
+    server.drop_sessions = 2
+    with client(server, trusted={server.bundle.fingerprint_sha256}) as dsm, \
+            pytest.raises(DsmError, match="Sitzung ungültig") as info:
+        dsm.list_certs()
+    assert info.value.code == 119
+    assert [r["params"]["method"] for r in server.requests].count("login") == 2
+
+
+def test_falsches_passwort_wird_nicht_wiederholt(server):
+    with pytest.raises(DsmError, match="Passwort falsch"):
+        client(server, trusted={server.bundle.fingerprint_sha256}, password="falsch")
+    assert len(server.requests) == 1
+
+
+def test_neu_anmelden_mit_totp_wartet_auf_neuen_code(server, monkeypatch):
+    """DSM nimmt einen TOTP-Code nur einmal: die zweite Anmeldung wartet auf den nächsten Zeitschritt."""
+    from certpilot.modules.targets.synology import dsm as dsm_module
+
+    clock = {"now": 1_000_000_005.0}
+    monkeypatch.setattr(dsm_module.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(dsm_module.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+    secret = "JBSWY3DPEHPK3PXP"
+    with DsmClient("127.0.0.1", server.port, "certpilot", "geheim", trusted={server.bundle.fingerprint_sha256},
+                   otp_secret=secret) as nas:
+        server.drop_sessions = 1
+        nas.list_certs()
+    codes = [r["params"]["otp_code"] for r in server.requests if r["params"]["method"] == "login"]
+    assert len(codes) == 2 and codes[0] != codes[1]
+    assert clock["now"] >= 1_000_000_010.0  # bis zum nächsten 30-Sekunden-Schritt gewartet

@@ -141,6 +141,7 @@ passende Dienste, die dort (wieder) hängen.
 | verlangt einen Code der Zwei-Faktor-Authentifizierung (403) | Für den Benutzer ist 2FA eingerichtet: TOTP-Geheimnis eintragen oder 2FA abschalten. |
 | IP-Adresse gesperrt (407) | Die automatische Blockierung hat den Docker-Host gesperrt: unter Systemsteuerung → Sicherheit → Schutz freigeben, dann Passwort prüfen. |
 | Zertifikat … noch unbekannt | Zuerst beim Ziel „Verbindung testen“. |
+| Sitzung ungültig (119), abgelaufen (106) oder durch doppelte Anmeldung beendet (107) | DSM verwirft gelegentlich eine Sitzung, auch eine gerade vergebene. CertPilot meldet sich dann von selbst einmal neu an und wiederholt die Anfrage. Erscheint die Meldung trotzdem, hat DSM auch die zweite Sitzung verworfen: später erneut prüfen. Tritt das häufig auf, unter Systemsteuerung → Sicherheit prüfen, ob die IP-Prüfung oder ein Sitzungslimit für den Benutzer greift. |
 | Zertifikat … hat sich geändert | Die NAS liefert ein Zertifikat aus, das CertPilot nicht kennt und das nicht regulär gültig ist. Wurde es absichtlich außerhalb von CertPilot getauscht: die in der Meldung genannte Datei `tls_fingerprints.json` auf dem Docker-Host löschen und erneut „Verbindung testen“. |
 | lehnt die Verbindung ab | Port prüfen: Systemsteuerung → Anmeldeportal → DSM → HTTPS-Port. |
 | Name lässt sich nicht auflösen | Der Container kennt den DNS-Namen nicht (z. B. nur im lokalen DNS). Die IP-Adresse der NAS eintragen. |
